@@ -2,6 +2,7 @@ package com.yeogidot.yeogidot.controller;
 
 import com.yeogidot.yeogidot.dto.TravelDto;
 import com.yeogidot.yeogidot.exception.UnauthenticatedException;
+import com.yeogidot.yeogidot.security.AuthenticatedUser;
 import com.yeogidot.yeogidot.dto.TravelUpdateRequest;
 import com.yeogidot.yeogidot.entity.User;
 import com.yeogidot.yeogidot.repository.UserRepository;
@@ -17,8 +18,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -892,9 +891,7 @@ public class TravelController {
 
     // 현재 로그인 유저
     private User getCurrentUser() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        String email = authentication.getName();
-        return userRepository.findByEmail(email)
+        return userRepository.findById(AuthenticatedUser.currentId())
                 .orElseThrow(() -> new UnauthenticatedException("인증된 사용자를 찾을 수 없습니다."));
     }
 

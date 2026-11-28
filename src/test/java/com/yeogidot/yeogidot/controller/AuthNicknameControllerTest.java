@@ -8,13 +8,13 @@ import com.yeogidot.yeogidot.exception.*;
 import com.yeogidot.yeogidot.repository.UserRepository;
 import com.yeogidot.yeogidot.security.JwtTokenProvider;
 import com.yeogidot.yeogidot.service.AuthService;
-import com.yeogidot.yeogidot.service.CustomUserDetailsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.projection.SpelAwareProxyProjectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.test.context.web.WebAppConfiguration;
@@ -57,8 +57,11 @@ class AuthNicknameControllerTest {
     private void loginFixture() {
         User user = User.builder().id(7L).email("me@example.com").password("secret")
                 .passwordChangedAt(Instant.EPOCH).build();
-        when(users.findByEmail("me@example.com")).thenReturn(Optional.of(user));
-        authorization = "Bearer " + tokens.createToken(user.getId(), user.getEmail());
+        var state = new SpelAwareProxyProjectionFactory()
+                .createProjection(UserRepository.AuthenticationState.class, user);
+        when(users.findAuthenticationStateByEmail(user.getEmail())).thenReturn(Optional.of(state));
+        when(users.findById(user.getId())).thenReturn(Optional.of(user));
+        authorization = "Bearer " + tokens.createToken(user);
     }
 
     @Test
@@ -147,9 +150,7 @@ class AuthNicknameControllerTest {
         }
         @Bean AuthService authService() { return mock(AuthService.class); }
         @Bean UserRepository userRepository() { return mock(UserRepository.class); }
-        @Bean JwtTokenProvider jwtTokenProvider(UserRepository users) {
-            return new JwtTokenProvider(new CustomUserDetailsService(users));
-        }
+        @Bean JwtTokenProvider jwtTokenProvider() { return new JwtTokenProvider(); }
         @Bean StringRedisTemplate redisTemplate() { return mock(StringRedisTemplate.class); }
     }
 }

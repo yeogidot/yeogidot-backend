@@ -8,6 +8,7 @@ import com.yeogidot.yeogidot.dto.NicknameRequest;
 import com.yeogidot.yeogidot.dto.MyProfileResponse;
 import com.yeogidot.yeogidot.entity.User;
 import com.yeogidot.yeogidot.exception.UnauthenticatedException;
+import com.yeogidot.yeogidot.security.AuthenticatedUser;
 import com.yeogidot.yeogidot.repository.UserRepository;
 import com.yeogidot.yeogidot.service.AuthService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -20,8 +21,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -131,8 +130,7 @@ public class AuthController {
     })
     @PatchMapping("/password")
     public ResponseEntity<Map<String, String>> changePassword(@RequestBody ChangePasswordRequest request) {
-        User currentUser = getCurrentUser();
-        authService.changePassword(currentUser.getId(), request);
+        authService.changePassword(AuthenticatedUser.currentId(), request);
         return ResponseEntity.ok(Map.of("message", "비밀번호가 변경되었습니다."));
     }
 
@@ -159,14 +157,14 @@ public class AuthController {
             @Parameter(hidden = true)
             @RequestHeader(value = "Authorization", required = false) String bearerToken,
             @RequestBody DeleteAccountRequest request) {
-        User currentUser = getCurrentUser();
+        Long userId = AuthenticatedUser.currentId();
 
         String token = null;
         if (bearerToken != null && bearerToken.startsWith("Bearer ")) {
             token = bearerToken.substring(7);
         }
 
-        authService.deleteAccount(currentUser.getId(), request, token);
+        authService.deleteAccount(userId, request, token);
         return ResponseEntity.ok(Map.of("message", "회원탈퇴가 완료되었습니다."));
     }
 
@@ -185,20 +183,14 @@ public class AuthController {
             @ApiResponse(responseCode = "409", description = "이미 사용 중인 닉네임 (NICKNAME_ALREADY_EXISTS)")
     })
     public ResponseEntity<MyProfileResponse> changeNickname(@RequestBody NicknameRequest request) {
-        User user = getCurrentUser();
-        return ResponseEntity.ok(authService.changeNickname(user.getId(), request.nickname()));
+        return ResponseEntity.ok(authService.changeNickname(AuthenticatedUser.currentId(), request.nickname()));
     }
 
     /**
      * SecurityContext에서 현재 로그인 유저 조회
      */
     private User getCurrentUser() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication == null || !authentication.isAuthenticated()) {
-            throw new UnauthenticatedException("인증이 필요합니다.");
-        }
-        String email = authentication.getName();
-        return userRepository.findByEmail(email)
-                .orElseThrow(() -> new UnauthenticatedException("인증이 필요합니다."));
+        return userRepository.findById(AuthenticatedUser.currentId())
+                .orElseThrow(() -> new UnauthenticatedException("인증된 사용자를 찾을 수 없습니다."));
     }
 }
