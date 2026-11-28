@@ -92,7 +92,7 @@ public class AuthService {
     @Transactional
     public MyProfileResponse changeNickname(Long userId, String input) {
         Nickname nickname = Nickname.of(input);
-        User user = userRepository.findById(userId)
+        User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 사용자입니다."));
         if (userRepository.existsByNicknameKeyAndIdNot(nickname.key(), userId)) {
             throw new DuplicateNicknameException();
@@ -158,7 +158,7 @@ public class AuthService {
         }
 
         loginAttemptService.loginSucceeded(request.getEmail(), clientIp);
-        return jwtTokenProvider.createToken(user.getId(), user.getEmail());
+        return jwtTokenProvider.createToken(user);
     }
 
     /**
@@ -166,7 +166,7 @@ public class AuthService {
      */
     @Transactional
     public void changePassword(Long userId, ChangePasswordRequest request) {
-        User user = userRepository.findById(userId)
+        User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 사용자입니다."));
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
@@ -182,7 +182,7 @@ public class AuthService {
         }
 
         user.updatePassword(passwordEncoder.encode(request.getNew_password()));
-        log.info("비밀번호 변경 완료 (passwordChangedAt 갱신됨, 기존 토큰 전체 무효화) - userId: {}", userId);
+        log.info("비밀번호 변경 완료 (기존 토큰 전체 무효화) - userId: {}", userId);
     }
 
     /**
@@ -202,7 +202,7 @@ public class AuthService {
      */
     @Transactional
     public void deleteAccount(Long userId, DeleteAccountRequest request, String token) {
-        User user = userRepository.findForTravelMutation(userId)
+        User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 사용자입니다."));
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {

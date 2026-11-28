@@ -1,31 +1,28 @@
 package com.yeogidot.yeogidot.security;
 
+import com.yeogidot.yeogidot.entity.User;
 import io.jsonwebtoken.*;
 import io.jsonwebtoken.security.Keys;
 import jakarta.annotation.PostConstruct;
-import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.stereotype.Component;
 
 import java.security.Key;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 
 @Component
-@RequiredArgsConstructor
 public class JwtTokenProvider {
+
+    static final String USER_ID_CLAIM = "userId";
+    static final String CREDENTIAL_VERSION_CLAIM = "credentialVersion";
 
     @Value("${jwt.secret}")
     private String secretKey;
 
     @Value("${jwt.expiration}")
     private long validityInMilliseconds;
-
-    private final UserDetailsService userDetailsService; // DB에서 유저 정보 찾아오는 친구
 
     private Key key;
     private JwtParser jwtParser;
@@ -38,9 +35,10 @@ public class JwtTokenProvider {
     }
 
     // 토큰 생성
-    public String createToken(Long userId, String email) {
-        Claims claims = Jwts.claims().setSubject(email);
-        claims.put("userId", userId);
+    public String createToken(User user) {
+        Claims claims = Jwts.claims().setSubject(user.getEmail());
+        claims.put(USER_ID_CLAIM, user.getId());
+        claims.put(CREDENTIAL_VERSION_CLAIM, credentialVersion(user.getAuthVersion(), user.getPasswordChangedAt()));
 
         Date now = new Date();
         Date validity = new Date(now.getTime() + validityInMilliseconds);
@@ -53,9 +51,9 @@ public class JwtTokenProvider {
                 .compact();
     }
 
-    Authentication getAuthenticationByEmail(String email) {
-        UserDetails userDetails = userDetailsService.loadUserByUsername(email);
-        return new UsernamePasswordAuthenticationToken(userDetails, "", userDetails.getAuthorities());
+    static String credentialVersion(long authVersion, Instant passwordChangedAt) {
+        // 이전 버전 앱에서 바꾼 비밀번호도 확인할 수 있도록 DB의 변경 시각을 함께 넣는다.
+        return authVersion + ":" + passwordChangedAt;
     }
 
     Claims parseClaims(String token) {

@@ -178,7 +178,7 @@ class DeletionR2ConsistencyTest {
         when(photoRepository.findByTravelDay(day)).thenReturn(List.of(assignedPhoto));
         when(photoRepository.findById(PHOTO_ID)).thenReturn(Optional.of(unassignedPhoto));
 
-        when(userRepository.findForTravelMutation(USER_ID)).thenReturn(Optional.of(owner));
+        when(userRepository.findByIdForUpdate(USER_ID)).thenReturn(Optional.of(owner));
         when(passwordEncoder.matches(RAW_PASSWORD, ENCODED_PASSWORD)).thenReturn(true);
         when(photoRepository.findByUserId(USER_ID)).thenReturn(List.of(assignedPhoto));
         when(travelRepository.findAllByUserOrderByIdDesc(owner)).thenReturn(List.of(travel));

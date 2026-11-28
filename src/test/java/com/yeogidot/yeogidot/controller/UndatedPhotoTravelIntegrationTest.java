@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yeogidot.yeogidot.entity.User;
 import com.yeogidot.yeogidot.repository.UserRepository;
+import com.yeogidot.yeogidot.security.JwtTokenProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,7 +27,6 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.nullValue;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -40,12 +40,14 @@ class UndatedPhotoTravelIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired UserRepository users;
-    private String email;
+    @Autowired JwtTokenProvider tokens;
+    private String authorization;
 
     @BeforeEach
     void createUser() {
-        email = UUID.randomUUID() + "@example.invalid";
-        users.save(User.create(email, "test-only"));
+        String email = UUID.randomUUID() + "@example.invalid";
+        User saved = users.save(User.create(email, "test-only"));
+        authorization = "Bearer " + tokens.createToken(users.findById(saved.getId()).orElseThrow());
     }
 
     @Test
@@ -62,7 +64,7 @@ class UndatedPhotoTravelIntegrationTest {
         long earlier = photos.get(2).get("id").asLong();
         long travelId = createTravel(List.of(later, undated, earlier), undated);
 
-        mvc.perform(get("/api/travels/{id}", travelId).with(user(email)))
+        mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.startDate").value("2026-04-03"))
                 .andExpect(jsonPath("$.endDate").value("2026-04-05"))
@@ -72,7 +74,7 @@ class UndatedPhotoTravelIntegrationTest {
                         .value(containsInAnyOrder((int) earlier, (int) undated)))
                 .andExpect(jsonPath("$.days[1].photos[0].photoId").value(later));
 
-        mvc.perform(get("/api/photos/{id}", undated).with(user(email)))
+        mvc.perform(get("/api/photos/{id}", undated).header("Authorization", authorization))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.takenAt").value(nullValue()))
                 .andExpect(jsonPath("$.latitude").value(nullValue()))
@@ -90,30 +92,30 @@ class UndatedPhotoTravelIntegrationTest {
                 .toLocalDate().toString();
         long travelId = createTravel(List.of(first, second), first);
 
-        mvc.perform(get("/api/travels").with(user(email)))
+        mvc.perform(get("/api/travels").header("Authorization", authorization))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].startDate").value(uploadDate))
                 .andExpect(jsonPath("$[0].endDate").value(uploadDate));
-        var detail = mvc.perform(get("/api/travels/{id}", travelId).with(user(email)))
+        var detail = mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.days.length()").value(1))
                 .andExpect(jsonPath("$.days[0].date").value(uploadDate))
                 .andExpect(jsonPath("$.days[0].photos.length()").value(2))
                 .andReturn().getResponse();
         long dayId = json.readTree(detail.getContentAsByteArray()).at("/days/0/dayId").asLong();
-        mvc.perform(post("/api/travels/days/{dayId}/logs", dayId).with(user(email))
+        mvc.perform(post("/api/travels/days/{dayId}/logs", dayId).header("Authorization", authorization)
                         .contentType("application/json").content("{\"content\":\"Before dating a photo\"}"))
                 .andExpect(status().isCreated());
 
-        mvc.perform(patch("/api/photos/{id}", first).with(user(email))
+        mvc.perform(patch("/api/photos/{id}", first).header("Authorization", authorization)
                         .contentType("application/json")
                         .content("{\"takenAt\":\"2025-01-02T12:00:00\"}"))
                 .andExpect(status().isOk());
-        mvc.perform(patch("/api/travels/{id}", travelId).with(user(email))
+        mvc.perform(patch("/api/travels/{id}", travelId).header("Authorization", authorization)
                         .contentType("application/json")
                         .content(json.writeValueAsString(Map.of("photoIds", List.of(first, second)))))
                 .andExpect(status().isOk());
-        mvc.perform(get("/api/travels/{id}", travelId).with(user(email)))
+        mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.startDate").value("2025-01-02"))
                 .andExpect(jsonPath("$.days.length()").value(1))
@@ -130,14 +132,14 @@ class UndatedPhotoTravelIntegrationTest {
                 request.file(new MockMultipartFile("files", filename, "image/png", out.toByteArray()));
             }
         }
-        var response = mvc.perform(request.param("metadata", metadata).with(user(email)))
+        var response = mvc.perform(request.param("metadata", metadata).header("Authorization", authorization))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse();
         return json.readTree(response.getContentAsByteArray()).get("uploadedPhotos");
     }
 
     private long createTravel(List<Long> photoIds, long representative) throws Exception {
-        var response = mvc.perform(post("/api/travels").with(user(email)).contentType("application/json")
+        var response = mvc.perform(post("/api/travels").header("Authorization", authorization).contentType("application/json")
                         .content(json.writeValueAsString(Map.of(
                                 "title", "Undated photo test",
                                 "photoIds", photoIds,

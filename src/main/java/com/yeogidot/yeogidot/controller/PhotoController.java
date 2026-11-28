@@ -2,6 +2,7 @@ package com.yeogidot.yeogidot.controller;
 
 import com.yeogidot.yeogidot.dto.MovePhotoRequest;
 import com.yeogidot.yeogidot.exception.UnauthenticatedException;
+import com.yeogidot.yeogidot.security.AuthenticatedUser;
 import com.yeogidot.yeogidot.dto.PhotoDto;
 import com.yeogidot.yeogidot.dto.PhotoUpdateRequest;
 import com.yeogidot.yeogidot.dto.TravelDto;
@@ -23,8 +24,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -870,9 +869,7 @@ public class PhotoController {
      * 현재 로그인한 사용자 조회
      */
     private User getCurrentUser() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        String email = authentication.getName();
-        return userRepository.findByEmail(email)
+        return userRepository.findById(AuthenticatedUser.currentId())
                 .orElseThrow(() -> new UnauthenticatedException("인증된 사용자를 찾을 수 없습니다."));
     }
 }

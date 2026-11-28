@@ -8,16 +8,15 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.security.core.Authentication;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-import com.yeogidot.yeogidot.entity.User;
 import com.yeogidot.yeogidot.repository.UserRepository;
 
 import java.io.IOException;
-import java.time.Instant;
+import java.util.Date;
+import java.util.List;
 
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
@@ -74,31 +73,45 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
-        String email;
+        UserRepository.AuthenticationState user;
         try {
-            email = claims.getSubject();
-            User user = userRepository.findByEmail(email).orElse(null);
-            if (user != null) {
-                Instant issuedAt = claims.getIssuedAt().toInstant();
-                if (issuedAt.isBefore(user.getPasswordChangedAt())) {
-                    response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "비밀번호가 변경되어 재로그인이 필요합니다.");
-                    return;
-                }
+            String email = claims.getSubject();
+            Long userId = claims.get(JwtTokenProvider.USER_ID_CLAIM, Long.class);
+            if (email == null || userId == null) {
+                response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "유효하지 않은 토큰입니다.");
+                return;
             }
-        } catch (Exception e) {
+
+            user = userRepository.findAuthenticationStateByEmail(email).orElse(null);
+            if (user == null || !userId.equals(user.getId())) {
+                response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "존재하지 않는 사용자입니다.");
+                return;
+            }
+            if (!hasCurrentCredentials(claims, user)) {
+                response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "비밀번호가 변경되어 재로그인이 필요합니다.");
+                return;
+            }
+        } catch (JwtException | IllegalArgumentException e) {
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "유효하지 않은 토큰입니다.");
             return;
         }
 
-        try {
-            Authentication auth = jwtTokenProvider.getAuthenticationByEmail(email);
-            SecurityContextHolder.getContext().setAuthentication(auth);
-        } catch (UsernameNotFoundException e) {
-            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "존재하지 않는 사용자입니다.");
-            return;
+        var principal = new AuthenticatedUser(user.getId(), user.getEmail());
+        var auth = UsernamePasswordAuthenticationToken.authenticated(principal, null, List.of());
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        filterChain.doFilter(request, response);
+    }
+
+    private boolean hasCurrentCredentials(Claims claims, UserRepository.AuthenticationState user) {
+        if (claims.containsKey(JwtTokenProvider.CREDENTIAL_VERSION_CLAIM)) {
+            String version = claims.get(JwtTokenProvider.CREDENTIAL_VERSION_CLAIM, String.class);
+            return JwtTokenProvider.credentialVersion(user.getAuthVersion(), user.getPasswordChangedAt()).equals(version);
         }
 
-        filterChain.doFilter(request, response);
+        // 배포 전 발급 토큰은 기존 검증을 유지하고 비밀번호 변경 후에는 모두 거절한다.
+        Date issuedAt = claims.getIssuedAt();
+        return user.getAuthVersion() == 0 && issuedAt != null
+                && !issuedAt.toInstant().isBefore(user.getPasswordChangedAt());
     }
 
     /**
