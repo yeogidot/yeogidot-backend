@@ -1,6 +1,7 @@
 package com.yeogidot.yeogidot.service.r2;
 
 import com.yeogidot.yeogidot.dto.PhotoUpdateRequest;
+import com.yeogidot.yeogidot.dto.TravelUpdateRequest;
 import com.yeogidot.yeogidot.entity.Photo;
 import com.yeogidot.yeogidot.entity.R2DeletionTask;
 import com.yeogidot.yeogidot.entity.Travel;
@@ -78,7 +79,6 @@ class TravelDeletionRecoveryIntegrationTest {
         storedFiles.clear();
         failingFiles.clear();
         reset(storage);
-        doAnswer(call -> removeFile(call.getArgument(0))).when(storage).deleteFile(anyString());
         doAnswer(call -> removeFile(call.getArgument(0))).when(storage).deleteFileStrict(anyString());
         doAnswer(call -> removeFile(Photo.mapThumbnailObjectUrl(call.getArgument(0, String.class))))
                 .when(storage).deleteMapThumbnailFor(anyString());
@@ -205,6 +205,75 @@ class TravelDeletionRecoveryIntegrationTest {
         worker.runOnce();
         verifyNoInteractions(storage);
         assertThat(storedFiles).isEqualTo(previousFiles);
+    }
+
+    @Test
+    void editingTravelRetriesOnlyRemovedPhotoAndPreservesPhotoMovedToAnotherDay() {
+        Fixture fixture = seedTravel(2);
+        Photo removed = fixture.photos().getFirst();
+        Photo retained = fixture.photos().getLast();
+        Long targetDayId = removed.getTravelDay().getId();
+        Long originalDayId = retained.getTravelDay().getId();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                photos.findById(retained.getId()).orElseThrow()
+                        .updateTakenAt(removed.getTravelDay().getDate().atTime(12, 0)));
+        String thumbnail = removed.mapThumbnailObjectUrl();
+        failingFiles.add(thumbnail);
+
+        TravelUpdateRequest request = new TravelUpdateRequest();
+        request.setPhotoIds(List.of(retained.getId()));
+        travelService.updateTravel(fixture.travelId(), request, fixture.owner());
+
+        assertThat(photos.existsById(removed.getId())).isFalse();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                assertThat(photos.findById(retained.getId()).orElseThrow().getTravelDay().getId())
+                        .isEqualTo(targetDayId));
+        assertThat(days.existsById(originalDayId)).isFalse();
+        assertThat(jobs.findAll()).extracting(R2DeletionTask::getFileUrl).containsExactly(removed.getFilePath());
+        verifyNoInteractions(storage);
+        assertThat(storedFiles).containsAll(removed.storageFileUrls());
+
+        worker.runOnce();
+
+        assertThat(jobFor(removed).getStatus()).isEqualTo(R2DeletionTask.Status.PENDING);
+        assertThat(jobFor(removed).getAttemptCount()).isEqualTo(1);
+        assertThat(storedFiles).contains(thumbnail).doesNotContain(removed.getFilePath());
+
+        failingFiles.clear();
+        clock.advance(1);
+        worker.runOnce();
+
+        assertThat(jobFor(removed).getStatus()).isEqualTo(R2DeletionTask.Status.COMPLETED);
+        assertThat(jobFor(removed).getAttemptCount()).isEqualTo(2);
+        Set<String> remainingFiles = new HashSet<>(retained.storageFileUrls());
+        remainingFiles.addAll(fixture.unassignedPhoto().storageFileUrls());
+        assertThat(storedFiles).isEqualTo(remainingFiles);
+    }
+
+    @Test
+    void rollingBackTravelEditKeepsPhotoAndDiscardsItsDeletionJob() {
+        Fixture fixture = seedTravel(2);
+        Photo removed = fixture.photos().getFirst();
+        Photo retained = fixture.photos().getLast();
+        Set<String> originalFiles = Set.copyOf(storedFiles);
+        TravelUpdateRequest request = new TravelUpdateRequest();
+        request.setTitle("Edited trip");
+        request.setPhotoIds(List.of(retained.getId()));
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            travelService.updateTravel(fixture.travelId(), request, fixture.owner());
+            assertThat(jobs.findAll()).extracting(R2DeletionTask::getFileUrl).containsExactly(removed.getFilePath());
+            assertThat(photos.existsById(removed.getId())).isFalse();
+            status.setRollbackOnly();
+        });
+
+        assertThat(travels.findById(fixture.travelId()).orElseThrow().getTitle()).isEqualTo("Trip to remove");
+        assertThat(photos.findAllById(List.of(removed.getId(), retained.getId()))).hasSize(2);
+        assertThat(days.existsById(removed.getTravelDay().getId())).isTrue();
+        assertThat(jobs.count()).isZero();
+        worker.runOnce();
+        verifyNoInteractions(storage);
+        assertThat(storedFiles).isEqualTo(originalFiles);
     }
 
     @ParameterizedTest

@@ -116,7 +116,6 @@ class DeletionR2ConsistencyTest {
                 photoRepository,
                 travelDayRepository,
                 travelLogRepository,
-                gcsService,
                 geoCodingService,
                 new OwnershipValidator(),
                 r2DeletionTasks
