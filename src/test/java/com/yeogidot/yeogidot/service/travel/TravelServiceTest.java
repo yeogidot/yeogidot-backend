@@ -1,6 +1,5 @@
 package com.yeogidot.yeogidot.service.travel;
 
-import com.yeogidot.yeogidot.service.GcsService;
 import com.yeogidot.yeogidot.service.GeoCodingService;
 import com.yeogidot.yeogidot.service.R2DeletionTaskService;
 import com.yeogidot.yeogidot.service.TravelService;
@@ -47,8 +46,6 @@ class TravelServiceTest {
     @Mock
     private TravelLogRepository travelLogRepository;
     @Mock
-    private GcsService gcsService;
-    @Mock
     private GeoCodingService geoCodingService;
 
     private TravelService travelService;
@@ -63,7 +60,6 @@ class TravelServiceTest {
                 photoRepository,
                 travelDayRepository,
                 travelLogRepository,
-                gcsService,
                 geoCodingService,
                 ownershipValidator,
                 mock(R2DeletionTaskService.class)

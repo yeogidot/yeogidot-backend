@@ -12,8 +12,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -32,7 +30,6 @@ public class TravelService {
     private final PhotoRepository photoRepository;
     private final TravelDayRepository travelDayRepository;
     private final TravelLogRepository travelLogRepository;
-    private final GcsService gcsService;
     private final GeoCodingService geoCodingService;
     private final OwnershipValidator ownershipValidator;
     private final R2DeletionTaskService r2DeletionTasks;
@@ -696,7 +693,6 @@ public class TravelService {
         List<Photo> finalPhotos = List.of();
         List<Photo> photosToDelete = List.of();
         Set<Long> finalPhotoIds = Set.of();
-        List<String> filesToDeleteAfterCommit = new ArrayList<>();
 
         // === 1. 검증 단계: 엔티티, DB, R2를 변경하지 않는다. ===
         if (replacePhotos) {
@@ -779,14 +775,14 @@ public class TravelService {
             }
         }
 
-        // === 2. 변경 단계: 모든 검증이 성공한 뒤 DB만 변경한다. ===
+        // === 2. 변경 단계: 모든 검증이 성공한 뒤 DB와 삭제 작업을 함께 저장한다. ===
         if (request.getTitle() != null) {
             travel.updateTitle(request.getTitle());
         }
 
         if (replacePhotos) {
             for (Photo photo : photosToDelete) {
-                filesToDeleteAfterCommit.addAll(photo.storageFileUrls());
+                r2DeletionTasks.enqueue(photo.getFilePath());
                 photo.setTravelDay(null);
                 photoRepository.delete(photo);
                 log.info("🗑️ DB 사진 삭제 예약: Photo ID {}", photo.getId());
@@ -874,41 +870,6 @@ public class TravelService {
             travel.updateRepresentativePhoto(request.getRepresentativePhotoId());
         }
 
-        // === 3. 외부 저장소 변경: DB 커밋 성공 후에만 실행한다. ===
-        deleteR2FilesAfterCommit(filesToDeleteAfterCommit);
         log.info("✅ 여행 수정 DB 작업 완료 - Travel ID: {}", travelId);
-    }
-
-    private void deleteR2FilesAfterCommit(List<String> fileUrls) {
-        if (fileUrls.isEmpty()) {
-            return;
-        }
-
-        List<String> immutableFileUrls = List.copyOf(fileUrls);
-        if (TransactionSynchronizationManager.isSynchronizationActive() &&
-                TransactionSynchronizationManager.isActualTransactionActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    deleteR2FilesSafely(immutableFileUrls);
-                }
-            });
-            return;
-        }
-
-        log.warn("활성 트랜잭션이 없어 R2 파일을 즉시 삭제합니다.");
-        deleteR2FilesSafely(immutableFileUrls);
-    }
-
-    private void deleteR2FilesSafely(List<String> fileUrls) {
-        for (String fileUrl : fileUrls) {
-            try {
-                gcsService.deleteFile(fileUrl);
-                log.info("🗑️ DB 커밋 후 R2 파일 삭제: {}", fileUrl);
-            } catch (Exception exception) {
-                // DB는 이미 커밋됐으므로 예외를 전파해 성공한 요청을 500으로 바꾸지 않는다.
-                log.error("DB 커밋 후 R2 파일 삭제 실패 - 재삭제 필요: {}", fileUrl, exception);
-            }
-        }
     }
 }
