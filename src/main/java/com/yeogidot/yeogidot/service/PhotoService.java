@@ -683,6 +683,8 @@ public class PhotoService {
                 "사진을 수정할 권한이 없습니다."
         );
 
+        TravelDay originalDay = photo.getTravelDay();
+
         // 촬영 시간 수정
         if (request.getTakenAt() != null) {
             photo.updateTakenAt(request.getTakenAt());
@@ -720,7 +722,35 @@ public class PhotoService {
 
         if (request.getTakenAt() != null) {
             synchronizeTravelDayWithTakenAt(photo);
+            if (originalDay != null && request.getDayId() != null
+                    && !originalDay.getId().equals(photo.getTravelDay().getId())) {
+                reconcileDayAfterExplicitMove(originalDay);
+            }
         }
+    }
+
+    private void reconcileDayAfterExplicitMove(TravelDay originalDay) {
+        // The selected day may belong to another travel, so refresh the original travel separately.
+        photoRepository.flush();
+        List<Photo> remaining = photoRepository.findByTravelDay(originalDay);
+        if (remaining.isEmpty() && originalDay.getTravelLogs().isEmpty()) {
+            travelDayRepository.delete(originalDay);
+            travelDayRepository.flush();
+        } else {
+            updateDayRegionFromStoredPhotos(originalDay, remaining);
+        }
+
+        Travel travel = originalDay.getTravel();
+        List<TravelDay> days = new ArrayList<>(travelDayRepository.findByTravelId(travel.getId()));
+        days.removeIf(day -> day.getId().equals(originalDay.getId())
+                && remaining.isEmpty() && originalDay.getTravelLogs().isEmpty());
+        days.sort(Comparator.comparing(TravelDay::getDate).thenComparing(TravelDay::getId));
+        for (int i = 0; i < days.size(); i++) {
+            days.get(i).updateDayNumber(i + 1);
+        }
+        travel.updateDates(
+                days.isEmpty() ? null : days.getFirst().getDate(),
+                days.isEmpty() ? null : days.getLast().getDate());
     }
 
     private void synchronizeTravelDayWithTakenAt(Photo photo) {
