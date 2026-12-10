@@ -660,7 +660,7 @@ public class PhotoController {
     /**
      * 사진 촬영시간 수정
      */
-    @Operation(summary = "사진 촬영시간 수정", description = "사진의 촬영 시간을 수정합니다")
+    @Operation(summary = "사진 촬영시간 수정", description = "촬영 시간을 바꾸면 사진이 속한 여행 일차와 여행 기간도 촬영 날짜에 맞춰 변경됩니다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "수정 성공"),
             @ApiResponse(
@@ -799,7 +799,7 @@ public class PhotoController {
     /**
      * 사진 정보 수정 (PATCH)
      */
-    @Operation(summary = "사진 정보 수정", description = "사진의 정보를 수정합니다 (null이 아닌 필드만)")
+    @Operation(summary = "사진 정보 수정", description = "null이 아닌 필드만 수정합니다. dayId를 보내면 해당 일차로 이동합니다. takenAt도 보내면 촬영 날짜에 맞춰 일차와 여행 기간을 다시 정리합니다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "수정 성공"),
             @ApiResponse(
