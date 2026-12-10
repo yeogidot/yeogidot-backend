@@ -30,10 +30,13 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -629,6 +632,7 @@ public class PhotoService {
         );
 
         photo.updateTakenAt(newTakenAt);
+        synchronizeTravelDayWithTakenAt(photo);
     }
 
     /**
@@ -679,6 +683,8 @@ public class PhotoService {
                 "사진을 수정할 권한이 없습니다."
         );
 
+        TravelDay originalDay = photo.getTravelDay();
+
         // 촬영 시간 수정
         if (request.getTakenAt() != null) {
             photo.updateTakenAt(request.getTakenAt());
@@ -713,5 +719,118 @@ public class PhotoService {
                 log.warn("⚠️ 위치 수정 중 지역 정보 업데이트 실패 (위치 수정은 정상 처리): {}", e.getMessage());
             }
         }
+
+        if (request.getTakenAt() != null) {
+            synchronizeTravelDayWithTakenAt(photo);
+            if (originalDay != null && request.getDayId() != null
+                    && !originalDay.getId().equals(photo.getTravelDay().getId())) {
+                reconcileDayAfterExplicitMove(originalDay);
+            }
+        }
+    }
+
+    private void reconcileDayAfterExplicitMove(TravelDay originalDay) {
+        // The selected day may belong to another travel, so refresh the original travel separately.
+        photoRepository.flush();
+        List<Photo> remaining = photoRepository.findByTravelDay(originalDay);
+        if (remaining.isEmpty() && originalDay.getTravelLogs().isEmpty()) {
+            travelDayRepository.delete(originalDay);
+            travelDayRepository.flush();
+        } else {
+            updateDayRegionFromStoredPhotos(originalDay, remaining);
+        }
+
+        Travel travel = originalDay.getTravel();
+        List<TravelDay> days = new ArrayList<>(travelDayRepository.findByTravelId(travel.getId()));
+        days.removeIf(day -> day.getId().equals(originalDay.getId())
+                && remaining.isEmpty() && originalDay.getTravelLogs().isEmpty());
+        days.sort(Comparator.comparing(TravelDay::getDate).thenComparing(TravelDay::getId));
+        for (int i = 0; i < days.size(); i++) {
+            days.get(i).updateDayNumber(i + 1);
+        }
+        travel.updateDates(
+                days.isEmpty() ? null : days.getFirst().getDate(),
+                days.isEmpty() ? null : days.getLast().getDate());
+    }
+
+    private void synchronizeTravelDayWithTakenAt(Photo photo) {
+        TravelDay sourceDay = photo.getTravelDay();
+        if (sourceDay == null || photo.getTakenAt() == null) {
+            return;
+        }
+
+        LocalDate captureDate = photo.getTakenAt().toLocalDate();
+        if (captureDate.equals(sourceDay.getDate())) {
+            return;
+        }
+
+        Travel travel = sourceDay.getTravel();
+        List<TravelDay> days = new ArrayList<>(travelDayRepository.findByTravelId(travel.getId()));
+        TravelDay targetDay = days.stream()
+                .filter(day -> captureDate.equals(day.getDate()))
+                .findFirst()
+                .orElse(null);
+        List<Photo> sourcePhotos = photoRepository.findByTravelDay(sourceDay);
+        boolean deleteSourceDay = false;
+
+        if (targetDay == null && sourcePhotos.size() == 1) {
+            // Keep the photo and its diary together when their only day's date changes.
+            sourceDay.updateDate(captureDate);
+        } else {
+            List<Photo> targetPhotos;
+            if (targetDay == null) {
+                targetDay = travelDayRepository.save(TravelDay.builder()
+                        .travel(travel)
+                        .dayNumber(days.size() + 1)
+                        .date(captureDate)
+                        .build());
+                days.add(targetDay);
+                targetPhotos = new ArrayList<>();
+            } else {
+                targetPhotos = photoRepository.findByTravelDay(targetDay);
+            }
+
+            photo.setTravelDay(targetDay);
+            targetPhotos.add(photo);
+            updateDayRegionFromStoredPhotos(targetDay, targetPhotos);
+
+            sourcePhotos.removeIf(existing -> existing.getId().equals(photo.getId()));
+            if (sourcePhotos.isEmpty() && sourceDay.getTravelLogs().isEmpty()) {
+                deleteSourceDay = true;
+                days.removeIf(day -> day.getId().equals(sourceDay.getId()));
+            } else {
+                updateDayRegionFromStoredPhotos(sourceDay, sourcePhotos);
+            }
+        }
+
+        days.sort(Comparator.comparing(TravelDay::getDate).thenComparing(TravelDay::getId));
+        for (int i = 0; i < days.size(); i++) {
+            days.get(i).updateDayNumber(i + 1);
+        }
+        travel.updateDates(days.getFirst().getDate(), days.getLast().getDate());
+
+        if (deleteSourceDay) {
+            // Persist the new photo relation and travel metadata before cascading deletion.
+            photoRepository.flush();
+            travelDayRepository.delete(sourceDay);
+            travelDayRepository.flush();
+        }
+    }
+
+    private void updateDayRegionFromStoredPhotos(TravelDay day, List<Photo> photos) {
+        Map<String, Long> counts = photos.stream()
+                .map(Photo::getRegion)
+                .filter(region -> region != null && !region.isBlank())
+                .map(region -> {
+                    String[] parts = region.trim().split("\\s+", 2);
+                    return parts.length == 2 ? parts[1] : parts[0];
+                })
+                .collect(Collectors.groupingBy(region -> region, Collectors.counting()));
+        String region = counts.entrySet().stream()
+                .max(Comparator.<Map.Entry<String, Long>>comparingLong(Map.Entry::getValue)
+                        .thenComparing(Map.Entry::getKey))
+                .map(Map.Entry::getKey)
+                .orElse(null);
+        day.updateDayRegion(region);
     }
 }

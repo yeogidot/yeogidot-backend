@@ -82,7 +82,7 @@ class UndatedPhotoTravelIntegrationTest {
     }
 
     @Test
-    void allUndatedPhotosUseUploadDateAndCanBeRegroupedWhenADateIsAdded() throws Exception {
+    void addingCaptureDateAutomaticallyMovesPhotoAndKeepsDiary() throws Exception {
         JsonNode photos = upload("""
                 [{"originalName":"first.png","takenAt":null},{"originalName":"second.png"}]
                 """, "first.png", "second.png");
@@ -111,17 +111,210 @@ class UndatedPhotoTravelIntegrationTest {
                         .contentType("application/json")
                         .content("{\"takenAt\":\"2025-01-02T12:00:00\"}"))
                 .andExpect(status().isOk());
-        mvc.perform(patch("/api/travels/{id}", travelId).header("Authorization", authorization)
-                        .contentType("application/json")
-                        .content(json.writeValueAsString(Map.of("photoIds", List.of(first, second)))))
-                .andExpect(status().isOk());
         mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.startDate").value("2025-01-02"))
+                .andExpect(jsonPath("$.days.length()").value(2))
+                .andExpect(jsonPath("$.days[0].date").value("2025-01-02"))
+                .andExpect(jsonPath("$.days[0].photos[0].photoId").value(first))
+                .andExpect(jsonPath("$.days[1].date").value(uploadDate))
+                .andExpect(jsonPath("$.days[1].diary.content").value("Before dating a photo"))
+                .andExpect(jsonPath("$.days[1].photos[0].photoId").value(second));
+    }
+
+    @Test
+    void changingOnlyPhotosDateKeepsItsDayAndDiary() throws Exception {
+        JsonNode photos = upload("[{\"originalName\":\"only.png\",\"takenAt\":\"2026-04-03T10:00:00\"}]", "only.png");
+        long photoId = photos.get(0).get("id").asLong();
+        long travelId = createTravel(List.of(photoId), photoId);
+        var detail = mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        long dayId = json.readTree(detail.getContentAsByteArray()).at("/days/0/dayId").asLong();
+        mvc.perform(post("/api/travels/days/{dayId}/logs", dayId).header("Authorization", authorization)
+                        .contentType("application/json").content("{\"content\":\"Keep this diary\"}"))
+                .andExpect(status().isCreated());
+
+        mvc.perform(put("/api/photos/{id}/taken-at", photoId).header("Authorization", authorization)
+                        .contentType("application/json").content("{\"takenAt\":\"2025-01-15T14:30:00\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.startDate").value("2025-01-15"))
+                .andExpect(jsonPath("$.endDate").value("2025-01-15"))
                 .andExpect(jsonPath("$.days.length()").value(1))
-                .andExpect(jsonPath("$.days[0].diary.content").value("Before dating a photo"))
+                .andExpect(jsonPath("$.days[0].dayId").value(dayId))
+                .andExpect(jsonPath("$.days[0].date").value("2025-01-15"))
+                .andExpect(jsonPath("$.days[0].photos[0].photoId").value(photoId))
+                .andExpect(jsonPath("$.days[0].diary.content").value("Keep this diary"));
+    }
+
+    @Test
+    void captureDateWinsOverSuppliedDayIdAndKeepsPhoto() throws Exception {
+        JsonNode photos = upload("""
+                [
+                    {"originalName":"first.png","takenAt":"2026-04-03T10:00:00"},
+                    {"originalName":"second.png","takenAt":"2026-04-04T10:00:00"}
+                ]
+                """, "first.png", "second.png");
+        long first = photos.get(0).get("id").asLong();
+        long second = photos.get(1).get("id").asLong();
+        long travelId = createTravel(List.of(first, second), first);
+        var before = mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        long oldDayId = json.readTree(before.getContentAsByteArray()).at("/days/0/dayId").asLong();
+
+        mvc.perform(patch("/api/photos/{id}", first).header("Authorization", authorization)
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(Map.of(
+                                "takenAt", "2026-04-04T09:00:00",
+                                "dayId", oldDayId))))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.startDate").value("2026-04-04"))
+                .andExpect(jsonPath("$.endDate").value("2026-04-04"))
+                .andExpect(jsonPath("$.days.length()").value(1))
+                .andExpect(jsonPath("$.days[0].date").value("2026-04-04"))
                 .andExpect(jsonPath("$.days[0].photos[*].photoId")
                         .value(containsInAnyOrder((int) first, (int) second)));
+        mvc.perform(get("/api/photos/{id}", first).header("Authorization", authorization))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.takenAt").value("2026-04-04T09:00:00"));
+    }
+
+
+
+    @Test
+    void dateAndDifferentDayIdRemoveEmptyOriginalDay() throws Exception {
+        JsonNode photos = upload("""
+                [
+                    {"originalName":"first.png","takenAt":"2026-04-03T10:00:00"},
+                    {"originalName":"second.png","takenAt":"2026-04-04T10:00:00"}
+                ]
+                """, "first.png", "second.png");
+        long first = photos.get(0).get("id").asLong();
+        long second = photos.get(1).get("id").asLong();
+        long travelId = createTravel(List.of(first, second), first);
+        var before = mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        long targetDayId = json.readTree(before.getContentAsByteArray()).at("/days/1/dayId").asLong();
+
+        mvc.perform(patch("/api/photos/{id}", first).header("Authorization", authorization)
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(Map.of(
+                                "takenAt", "2026-04-04T09:00:00",
+                                "dayId", targetDayId))))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.startDate").value("2026-04-04"))
+                .andExpect(jsonPath("$.endDate").value("2026-04-04"))
+                .andExpect(jsonPath("$.days.length()").value(1))
+                .andExpect(jsonPath("$.days[0].dayId").value(targetDayId))
+                .andExpect(jsonPath("$.days[0].dayNumber").value(1))
+                .andExpect(jsonPath("$.days[0].photos[*].photoId")
+                        .value(containsInAnyOrder((int) first, (int) second)));
+    }
+
+
+    @Test
+    void dateAndDifferentDayIdStillUseCaptureDate() throws Exception {
+        JsonNode photos = upload("""
+                [
+                    {"originalName":"first.png","takenAt":"2026-04-03T10:00:00"},
+                    {"originalName":"second.png","takenAt":"2026-04-04T10:00:00"},
+                    {"originalName":"third.png","takenAt":"2026-04-05T10:00:00"}
+                ]
+                """, "first.png", "second.png", "third.png");
+        long first = photos.get(0).get("id").asLong();
+        long second = photos.get(1).get("id").asLong();
+        long third = photos.get(2).get("id").asLong();
+        long travelId = createTravel(List.of(first, second, third), first);
+        var before = mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        long selectedDayId = json.readTree(before.getContentAsByteArray()).at("/days/1/dayId").asLong();
+
+        mvc.perform(patch("/api/photos/{id}", first).header("Authorization", authorization)
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(Map.of(
+                                "takenAt", "2026-04-05T09:00:00",
+                                "dayId", selectedDayId))))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.startDate").value("2026-04-04"))
+                .andExpect(jsonPath("$.endDate").value("2026-04-05"))
+                .andExpect(jsonPath("$.days.length()").value(2))
+                .andExpect(jsonPath("$.days[0].dayId").value(selectedDayId))
+                .andExpect(jsonPath("$.days[0].dayNumber").value(1))
+                .andExpect(jsonPath("$.days[0].photos[0].photoId").value(second))
+                .andExpect(jsonPath("$.days[1].dayNumber").value(2))
+                .andExpect(jsonPath("$.days[1].photos[*].photoId")
+                        .value(containsInAnyOrder((int) first, (int) third)));
+    }
+
+    @Test
+    void movingLastPhotoKeepsItsOriginalDiaryDay() throws Exception {
+        JsonNode photos = upload("""
+                [
+                    {"originalName":"first.png","takenAt":"2026-04-03T10:00:00"},
+                    {"originalName":"second.png","takenAt":"2026-04-04T10:00:00"}
+                ]
+                """, "first.png", "second.png");
+        long first = photos.get(0).get("id").asLong();
+        long second = photos.get(1).get("id").asLong();
+        long travelId = createTravel(List.of(first, second), first);
+        var detail = mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        long originalDayId = json.readTree(detail.getContentAsByteArray()).at("/days/0/dayId").asLong();
+        mvc.perform(post("/api/travels/days/{dayId}/logs", originalDayId)
+                        .header("Authorization", authorization).contentType("application/json")
+                        .content("{\"content\":\"Keep original day\"}"))
+                .andExpect(status().isCreated());
+
+        mvc.perform(patch("/api/photos/{id}", first).header("Authorization", authorization)
+                        .contentType("application/json").content("{\"takenAt\":\"2026-04-04T09:00:00\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days.length()").value(2))
+                .andExpect(jsonPath("$.days[0].dayId").value(originalDayId))
+                .andExpect(jsonPath("$.days[0].photos.length()").value(0))
+                .andExpect(jsonPath("$.days[0].diary.content").value("Keep original day"))
+                .andExpect(jsonPath("$.days[1].photos[*].photoId")
+                        .value(containsInAnyOrder((int) first, (int) second)));
+    }
+
+    @Test
+    void changingOneOfMultiplePhotosCreatesOnlyTheNeededDay() throws Exception {
+        JsonNode photos = upload("""
+                [
+                    {"originalName":"first.png","takenAt":"2026-04-03T10:00:00"},
+                    {"originalName":"second.png","takenAt":"2026-04-03T11:00:00"}
+                ]
+                """, "first.png", "second.png");
+        long first = photos.get(0).get("id").asLong();
+        long second = photos.get(1).get("id").asLong();
+        long travelId = createTravel(List.of(first, second), first);
+
+        mvc.perform(patch("/api/photos/{id}", first).header("Authorization", authorization)
+                        .contentType("application/json").content("{\"takenAt\":\"2026-04-02T09:00:00\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/travels/{id}", travelId).header("Authorization", authorization))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.startDate").value("2026-04-02"))
+                .andExpect(jsonPath("$.endDate").value("2026-04-03"))
+                .andExpect(jsonPath("$.days.length()").value(2))
+                .andExpect(jsonPath("$.days[0].dayNumber").value(1))
+                .andExpect(jsonPath("$.days[0].photos[0].photoId").value(first))
+                .andExpect(jsonPath("$.days[1].dayNumber").value(2))
+                .andExpect(jsonPath("$.days[1].photos[0].photoId").value(second));
     }
 
     private JsonNode upload(String metadata, String... filenames) throws Exception {
