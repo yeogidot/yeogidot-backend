@@ -115,6 +115,19 @@ class MapPhotoThumbnailTest {
         assertThumbnailSize(webp, 192, 96);
     }
 
+    // Synthetic RGB gradient encoded as lossy WebP; 3.13.1 shifts this pixel toward green.
+    @Test
+    void decodesWebpWithoutGreenTint() throws IOException {
+        try (var input = getClass().getResourceAsStream("/thumbnail/green-tint-regression.webp")) {
+            assertThat(input).isNotNull();
+            BufferedImage decoded = ImageIO.read(input);
+            int pixel = decoded.getRGB(224, 252);
+            assertThat((pixel >> 16) & 0xff).isBetween(224, 230);
+            assertThat((pixel >> 8) & 0xff).isBetween(176, 184);
+            assertThat(pixel & 0xff).isBetween(132, 142);
+        }
+    }
+
     @Test
     void deletesTheDeterministicThumbnailKeyForTheOriginal() {
         S3Client s3 = mock(S3Client.class);
