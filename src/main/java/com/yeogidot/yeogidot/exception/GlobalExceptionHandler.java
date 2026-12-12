@@ -2,6 +2,8 @@ package com.yeogidot.yeogidot.exception;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.yeogidot.yeogidot.config.UploadLimitConfig;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -13,6 +15,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 import java.io.IOException;
@@ -34,6 +37,10 @@ import java.util.Map;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private static final String FILE_COUNT_LIMIT_EXCEPTION = "FileCountLimitExceededException";
+
+    @Value(UploadLimitConfig.MAX_PHOTOS_PROPERTY)
+    private int maxPhotosPerRequest = 100;
 
     @ExceptionHandler(CommentSelectionRequiredException.class)
     public ResponseEntity<Map<String, Object>> handleCommentSelectionRequired(CommentSelectionRequiredException e) {
@@ -339,6 +346,40 @@ public class GlobalExceptionHandler {
         response.put("detail", "최대 파일 크기는 50MB입니다.");
 
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(response);
+    }
+
+    /**
+     * 요청당 파일 수 초과 (413 Payload Too Large)
+     * - Tomcat이 multipart 파트 수 한도를 넘는 요청을 읽기 전에 거부한다.
+     * - 그 외 multipart 해석 실패는 기존처럼 500으로 응답한다.
+     */
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<Map<String, Object>> handleMultipartException(MultipartException e) {
+        if (!isFileCountLimitExceeded(e)) {
+            return handleRuntimeException(e);
+        }
+        log.warn("업로드 파일 수 초과: 최대 {}장", maxPhotosPerRequest);
+
+        Map<String, Object> response = new HashMap<>();
+        response.put("status", 413);
+        response.put("error", "TOO_MANY_FILES");
+        response.put("message", "한 번에 올릴 수 있는 사진 수를 초과했습니다.");
+        response.put("detail", "한 번에 최대 " + maxPhotosPerRequest + "장까지 올릴 수 있습니다.");
+        response.put("maxFiles", maxPhotosPerRequest);
+
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(response);
+    }
+
+    private static boolean isFileCountLimitExceeded(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause.getClass().getSimpleName().equals(FILE_COUNT_LIMIT_EXCEPTION)) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return false;
     }
 
     /**
