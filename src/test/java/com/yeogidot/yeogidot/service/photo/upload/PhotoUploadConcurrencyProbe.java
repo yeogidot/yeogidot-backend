@@ -1,5 +1,7 @@
 package com.yeogidot.yeogidot.service.photo.upload;
 
+import org.springframework.transaction.support.TransactionOperations;
+
 import com.yeogidot.yeogidot.service.GcsService;
 import com.yeogidot.yeogidot.service.GeoCodingService;
 import com.yeogidot.yeogidot.service.PhotoService;
@@ -54,7 +56,7 @@ final class PhotoUploadConcurrencyProbe {
     private final GcsService storage = mock(GcsService.class);
     private final GeoCodingService geocoding = mock(GeoCodingService.class);
     private final PhotoService service = new PhotoService(photos, mock(CommentRepository.class), storage, geocoding,
-            new ObjectMapper(), mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class), mock(UserRepository.class));
+            new ObjectMapper(), mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class), mock(UserRepository.class), TransactionOperations.withoutTransaction());
     private final User owner = User.builder().id(1L).email("upload-test@example.invalid").password("unused").build();
     private final byte[] png;
 

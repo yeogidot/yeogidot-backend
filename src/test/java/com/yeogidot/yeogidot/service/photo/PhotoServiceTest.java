@@ -1,5 +1,7 @@
 package com.yeogidot.yeogidot.service.photo;
 
+import org.springframework.transaction.support.TransactionOperations;
+
 import com.yeogidot.yeogidot.service.GcsService;
 import com.yeogidot.yeogidot.service.GeoCodingService;
 import com.yeogidot.yeogidot.service.PhotoService;
@@ -56,7 +58,8 @@ class PhotoServiceTest {
                 travelDayRepository,
                 new OwnershipValidator(),
                 r2DeletionTasks,
-                mock(UserRepository.class)
+                mock(UserRepository.class),
+                TransactionOperations.withoutTransaction()
         );
     }
 

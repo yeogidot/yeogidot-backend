@@ -14,6 +14,7 @@ import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -22,6 +23,7 @@ import software.amazon.awssdk.services.s3.model.*;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -50,7 +52,7 @@ class UploadTimingIntegrationTest {
         ReflectionTestUtils.setField(storage, "bucketName", "test-only");
         ReflectionTestUtils.setField(storage, "publicUrl", "https://example.invalid");
         service = new PhotoService(photos, mock(CommentRepository.class), storage, geo,
-                new ObjectMapper(), mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class), mock(UserRepository.class));
+                new ObjectMapper(), mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class), mock(UserRepository.class), tx);
         when(s3.putObject(any(PutObjectRequest.class), any(RequestBody.class))).thenReturn(PutObjectResponse.builder().build());
         when(photos.save(any(Photo.class))).thenAnswer(call -> {
             jdbc.update("insert into saved_photo default values");
@@ -96,7 +98,8 @@ class UploadTimingIntegrationTest {
         }
         assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("stage=r2_put_object ", "outcome=FAILED"));
         assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("stage=upload_service ", "outcome=FAILED"));
-        assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("outcome=ROLLED_BACK"));
+        // R2 전송은 저장 트랜잭션 전에 실패하므로 업로드 트랜잭션 완료 기록이 남지 않는다.
+        assertThat(logs.lines).noneSatisfy(line -> assertThat(line).contains("stage=service_to_transaction_completion"));
         assertThat(logs.lines).allSatisfy(line -> assertThat(line).doesNotContain("secret-metadata"));
         verifyNoInteractions(photos);
     }
@@ -123,6 +126,47 @@ class UploadTimingIntegrationTest {
         assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("stage=db_save_flush ", "outcome=FAILED"));
         assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("outcome=ROLLED_BACK"));
         verify(s3).deleteObject(any(DeleteObjectRequest.class));
+    }
+
+    @Test void R2_전송_중에는_트랜잭션이_없고_저장만_짧은_트랜잭션으로_커밋한다() {
+        var open = new AtomicBoolean();
+        var duringPut = new ConcurrentLinkedQueue<Boolean>();
+        var direct = serviceWith(trackingTransactions(open));
+        when(s3.putObject(any(PutObjectRequest.class), any(RequestBody.class))).thenAnswer(call -> {
+            duringPut.add(open.get());
+            return PutObjectResponse.builder().build();
+        });
+        var duringSave = new ConcurrentLinkedQueue<Boolean>();
+        when(photos.save(any(Photo.class))).thenAnswer(call -> {
+            duringSave.add(open.get());
+            jdbc.update("insert into saved_photo default values");
+            return call.getArgument(0);
+        });
+
+        try (var ignored = UploadTiming.bind(new UploadTiming.Context("direct", "photo_upload", 0))) {
+            upload(direct, 2);
+        }
+
+        assertThat(duringPut).containsExactly(false, false);
+        assertThat(duringSave).containsExactly(true, true);
+        assertThat(open).isFalse();
+        assertThat(jdbc.queryForObject("select count(*) from saved_photo", Integer.class)).isEqualTo(2);
+        assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("stage=service_to_transaction_completion", "outcome=COMMITTED"));
+        verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+    }
+
+    @Test void 자체_저장_트랜잭션이_실패하면_롤백하고_올린_파일을_보상_삭제한다() {
+        var direct = serviceWith(trackingTransactions(new AtomicBoolean()));
+        doThrow(new IllegalStateException("private-db-error")).when(photos).flush();
+
+        try (var ignored = UploadTiming.bind(new UploadTiming.Context("direct-failure", "photo_upload", 0))) {
+            assertThatThrownBy(() -> upload(direct, 2)).isInstanceOf(IllegalStateException.class);
+        }
+
+        assertThat(jdbc.queryForObject("select count(*) from saved_photo", Integer.class)).isZero();
+        assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("stage=service_to_transaction_completion", "outcome=ROLLED_BACK"));
+        assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("stage=upload_service ", "outcome=FAILED"));
+        verify(s3, times(2)).deleteObject(any(DeleteObjectRequest.class));
     }
 
     @Test void 요청_문맥이_없는_직접_호출에서는_새_계측로그를_출력하지_않는다() {
@@ -187,12 +231,35 @@ class UploadTimingIntegrationTest {
         assertThat(UploadTiming.current()).isNull();
     }
 
+    private TransactionTemplate trackingTransactions(AtomicBoolean open) {
+        return new TransactionTemplate(new DataSourceTransactionManager(db) {
+            @Override protected void doBegin(Object transaction, TransactionDefinition definition) {
+                super.doBegin(transaction, definition);
+                open.set(true);
+            }
+            @Override protected void doCleanupAfterCompletion(Object transaction) {
+                open.set(false);
+                super.doCleanupAfterCompletion(transaction);
+            }
+        });
+    }
+
+    private PhotoService serviceWith(TransactionTemplate transactions) {
+        return new PhotoService(photos, mock(CommentRepository.class), storage, geo, new ObjectMapper(),
+                mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class),
+                mock(UserRepository.class), transactions);
+    }
+
     private void upload(int count) {
+        upload(service, count);
+    }
+
+    private void upload(PhotoService target, int count) {
         var files = java.util.stream.IntStream.range(0, count).mapToObj(i ->
                 new MockMultipartFile("files", "private-file-" + i + ".webp", "image/webp", new byte[]{1, 2, 3})).toList();
         String metadata = "[" + String.join(",", java.util.Collections.nCopies(count,
                 "{\"originalName\":\"secret-metadata\",\"takenAt\":\"2026-10-17T10:00:00\",\"latitude\":1,\"longitude\":1}")) + "]";
-        try { service.uploadPhotos(List.copyOf(files), metadata, user); }
+        try { target.uploadPhotos(List.copyOf(files), metadata, user); }
         catch (java.io.IOException exception) { throw new java.io.UncheckedIOException(exception); }
     }
 }

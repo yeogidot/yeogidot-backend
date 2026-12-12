@@ -1,5 +1,7 @@
 package com.yeogidot.yeogidot.service.photo.upload;
 
+import org.springframework.transaction.support.TransactionOperations;
+
 import com.yeogidot.yeogidot.service.GcsService;
 import com.yeogidot.yeogidot.service.GeoCodingService;
 import com.yeogidot.yeogidot.service.PhotoService;
@@ -36,7 +38,7 @@ class PhotoUploadValidationTest {
 
     @BeforeEach void setup() {
         service = new PhotoService(photos, mock(CommentRepository.class), storage, mock(GeoCodingService.class),
-                new ObjectMapper(), mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class), mock(UserRepository.class));
+                new ObjectMapper(), mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class), mock(UserRepository.class), TransactionOperations.withoutTransaction());
     }
 
     @Test void 허용하지_않은_확장자는_업로드하지_않는다() {
