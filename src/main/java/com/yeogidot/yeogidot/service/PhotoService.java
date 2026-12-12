@@ -18,9 +18,14 @@ import com.yeogidot.yeogidot.observability.UploadTiming;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
@@ -63,9 +68,21 @@ public class PhotoService {
     private final OwnershipValidator ownershipValidator;
     private final R2DeletionTaskService r2DeletionTasks;
     private final UserRepository userRepository;
+    // 업로드는 R2 전송이 끝난 뒤 DB 저장만 이 트랜잭션으로 짧게 처리한다.
+    private final TransactionOperations transactions;
 
     @Value("${app.frontend.base-url}")
     private String frontendBaseUrl;
+
+    @Autowired
+    public PhotoService(PhotoRepository photoRepository, CommentRepository commentRepository, GcsService gcsService,
+                        GeoCodingService geoCodingService, ObjectMapper objectMapper,
+                        TravelDayRepository travelDayRepository, OwnershipValidator ownershipValidator,
+                        R2DeletionTaskService r2DeletionTasks, UserRepository userRepository,
+                        PlatformTransactionManager transactionManager) {
+        this(photoRepository, commentRepository, gcsService, geoCodingService, objectMapper, travelDayRepository,
+                ownershipValidator, r2DeletionTasks, userRepository, new TransactionTemplate(transactionManager));
+    }
 
     /**
      * 프론트엔드에서 받는 메타데이터 DTO
@@ -92,18 +109,24 @@ public class PhotoService {
 
     /**
      * 여러 사진 업로드 (여행에 연결하지 않고 독립적으로 저장)
+     *
+     * <p>R2 전송과 역지오코딩은 수 초가 걸릴 수 있어 트랜잭션 밖에서 실행한다.
+     * 트랜잭션 안에서 기다리면 요청마다 DB 연결을 하나씩 붙잡아, 동시 업로드가 연결 풀을 채우고
+     * 다른 API까지 멈출 수 있다. 모든 파일이 올라간 뒤 DB 저장만 짧은 트랜잭션으로 처리하고,
+     * 저장이나 커밋이 실패하면 올린 파일을 보상 삭제한다.</p>
      */
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<Photo> uploadPhotos(List<MultipartFile> files, String metadataJson, User user) throws IOException {
-        UploadTiming.watchTransaction(System.nanoTime());
+        long serviceStarted = System.nanoTime();
         try (var timing = UploadTiming.start("upload_service")) {
-            List<Photo> result = doUploadPhotos(files, metadataJson, user);
+            List<Photo> result = doUploadPhotos(files, metadataJson, user, serviceStarted);
             timing.success();
             return result;
         }
     }
 
-    private List<Photo> doUploadPhotos(List<MultipartFile> files, String metadataJson, User user) throws IOException {
+    private List<Photo> doUploadPhotos(List<MultipartFile> files, String metadataJson, User user,
+                                       long serviceStarted) throws IOException {
         try (var timing = UploadTiming.start("validation_total")) {
             validateUploadFiles(files);
             timing.success();
@@ -115,7 +138,7 @@ public class PhotoService {
             timing.success();
         }
 
-        return processUploadFiles(files, metaList, user);
+        return processUploadFiles(files, metaList, user, serviceStarted);
     }
 
     private void validateUploadFiles(List<MultipartFile> files) {
@@ -181,7 +204,8 @@ public class PhotoService {
         return metaList;
     }
 
-    private List<Photo> processUploadFiles(List<MultipartFile> files, List<PhotoMetaDto> metaList, User user) throws IOException {
+    private List<Photo> processUploadFiles(List<MultipartFile> files, List<PhotoMetaDto> metaList, User user,
+                                           long serviceStarted) throws IOException {
         long totalStart = System.currentTimeMillis();
         log.info("===== 사진 업로드 시작: 총 {}장 =====", files.size());
 
@@ -282,7 +306,23 @@ public class PhotoService {
             throw unwrapAsyncFailure(firstFailure);
         }
 
-        // 모든 비동기 작업이 성공한 경우에만 DB에 저장한다.
+        // 모든 비동기 작업이 성공한 경우에만 DB에 저장한다. DB 연결은 이 짧은 트랜잭션 동안만 사용한다.
+        List<Photo> savedPhotos;
+        try {
+            savedPhotos = transactions.execute(status -> savePhotos(processedPhotos, serviceStarted));
+        } catch (RuntimeException exception) {
+            // 저장·flush·커밋 실패 모두 여기로 온다. 커밋되지 않았으므로 올린 파일을 지운다.
+            compensateUploadedFiles(uploadedUrls, compensationInProgress);
+            throw exception;
+        }
+
+        log.info("===== 사진 업로드 완료: 총 소요시간 {}ms =====", System.currentTimeMillis() - totalStart);
+
+        return savedPhotos;
+    }
+
+    private List<Photo> savePhotos(List<Photo> processedPhotos, long serviceStarted) {
+        UploadTiming.watchTransaction(serviceStarted);
         List<Photo> savedPhotos = new ArrayList<>();
         try (var timing = UploadTiming.start("db_save_flush")) {
             for (Photo photo : processedPhotos) {
@@ -295,13 +335,7 @@ public class PhotoService {
             // 지연된 SQL 오류를 메서드 안에서 최대한 빨리 확인한다.
             photoRepository.flush();
             timing.success();
-        } catch (RuntimeException exception) {
-            compensateUploadedFiles(uploadedUrls, compensationInProgress);
-            throw exception;
         }
-
-        log.info("===== 사진 업로드 완료: 총 소요시간 {}ms =====", System.currentTimeMillis() - totalStart);
-
         return savedPhotos;
     }
 

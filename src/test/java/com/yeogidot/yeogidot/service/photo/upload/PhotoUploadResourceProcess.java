@@ -1,5 +1,7 @@
 package com.yeogidot.yeogidot.service.photo.upload;
 
+import org.springframework.transaction.support.TransactionOperations;
+
 import com.yeogidot.yeogidot.service.GcsService;
 import com.yeogidot.yeogidot.service.GeoCodingService;
 import com.yeogidot.yeogidot.service.PhotoService;
@@ -113,7 +115,7 @@ final class PhotoUploadResourceProcess {
         ReflectionTestUtils.setField(storage, "bucketName", "local-benchmark-not-a-real-bucket");
         ReflectionTestUtils.setField(storage, "publicUrl", "https://storage.example.invalid");
         service = new PhotoService(repository, mock(CommentRepository.class), storage, mock(GeoCodingService.class),
-                JSON, mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class), mock(UserRepository.class));
+                JSON, mock(TravelDayRepository.class), new OwnershipValidator(), mock(R2DeletionTaskService.class), mock(UserRepository.class), TransactionOperations.withoutTransaction());
     }
 
     public static void main(String[] args) throws Exception {

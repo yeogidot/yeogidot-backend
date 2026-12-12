@@ -1,5 +1,7 @@
 package com.yeogidot.yeogidot.service.r2;
 
+import org.springframework.transaction.support.TransactionOperations;
+
 import com.yeogidot.yeogidot.service.AuthService;
 import com.yeogidot.yeogidot.service.GcsService;
 import com.yeogidot.yeogidot.service.GeoCodingService;
@@ -130,7 +132,8 @@ class DeletionR2ConsistencyTest {
                 travelDayRepository,
                 new OwnershipValidator(),
                 r2DeletionTasks,
-                userRepository
+                userRepository,
+                TransactionOperations.withoutTransaction()
         );
 
         authService = new AuthService(
