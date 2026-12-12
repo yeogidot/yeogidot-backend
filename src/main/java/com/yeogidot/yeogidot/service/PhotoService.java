@@ -628,10 +628,11 @@ public class PhotoService {
         photoRepository.delete(photo);
         photoRepository.flush(); // 즉시 DELETE 실행
 
-        // 빈 일차 처리: 사진 삭제 후 해당 일차에 사진이 0장이면 일차 삭제 + dayNumber 재정렬
+        // 빈 일차 처리: 사진 삭제 후 해당 일차에 사진도 일기도 없으면 일차 삭제 + dayNumber 재정렬
+        // 일기는 일차에 cascade로 묶여 있어서, 일기가 있는 일차를 지우면 일기도 함께 지워진다.
         if (travelDay != null) {
             long remainingCount = photoRepository.countByTravelDayId(travelDay.getId());
-            if (remainingCount == 0) {
+            if (remainingCount == 0 && travelDay.getTravelLogs().isEmpty()) {
                 travelDayRepository.delete(travelDay);
                 travelDayRepository.flush();
 

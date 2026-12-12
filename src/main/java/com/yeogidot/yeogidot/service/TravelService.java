@@ -791,9 +791,13 @@ public class TravelService {
             NavigableMap<LocalDate, List<Photo>> photosByDate = groupPhotosByDate(finalPhotos, null);
             Map<LocalDate, TravelDay> dayMap = new HashMap<>();
             List<TravelDay> obsoleteDays = new ArrayList<>();
+            // 사진이 없어져도 일기가 있는 일차는 지우지 않는다(일차 삭제 시 일기도 cascade로 삭제된다).
+            List<TravelDay> diaryOnlyDays = new ArrayList<>();
             for (TravelDay existingDay : existingDays) {
                 if (photosByDate.containsKey(existingDay.getDate())) {
                     dayMap.put(existingDay.getDate(), existingDay);
+                } else if (!existingDay.getTravelLogs().isEmpty()) {
+                    diaryOnlyDays.add(existingDay);
                 } else {
                     obsoleteDays.add(existingDay);
                 }
@@ -811,30 +815,28 @@ public class TravelService {
                         previousDay.updateDate(firstDate);
                         dayMap.put(firstDate, previousDay);
                         obsoleteDays.remove(previousDay);
+                        diaryOnlyDays.remove(previousDay);
                     }
                 }
 
-                int dayNumber = 1;
                 for (var entry : photosByDate.entrySet()) {
                     LocalDate date = entry.getKey();
                     TravelDay day = dayMap.get(date);
                     if (day == null) {
                         day = TravelDay.builder()
                                 .travel(travel)
-                                .dayNumber(dayNumber)
+                                .dayNumber(1)
                                 .date(date)
                                 .build();
                         travelDayRepository.save(day);
+                        dayMap.put(date, day);
                     }
-                    day.updateDayNumber(dayNumber++);
                     for (Photo photo : entry.getValue()) {
                         photo.setTravelDay(day);
                         photoRepository.save(photo);
                     }
                     updateDayRegionFromPhotos(day, entry.getValue());
                 }
-
-                travel.updateDates(photosByDate.firstKey(), photosByDate.lastKey());
 
                 Map<String, Long> travelRegionCount = finalPhotos.stream()
                         .filter(photo -> photo.getLatitude() != null && photo.getLongitude() != null)
@@ -852,6 +854,17 @@ public class TravelService {
                 travel.updateTrvRegion(newTravelRegion);
             } else {
                 log.warn("⚠️ 모든 사진이 삭제되었습니다. 여행 ID: {}", travelId);
+            }
+
+            // 사진이 있는 일차와 일기만 남은 일차를 날짜순으로 다시 번호 매기고 여행 기간을 맞춘다.
+            List<TravelDay> keptDays = new ArrayList<>(dayMap.values());
+            keptDays.addAll(diaryOnlyDays);
+            keptDays.sort(Comparator.comparing(TravelDay::getDate));
+            for (int i = 0; i < keptDays.size(); i++) {
+                keptDays.get(i).updateDayNumber(i + 1);
+            }
+            if (!keptDays.isEmpty()) {
+                travel.updateDates(keptDays.getFirst().getDate(), keptDays.getLast().getDate());
             }
 
             if (!obsoleteDays.isEmpty()) {
