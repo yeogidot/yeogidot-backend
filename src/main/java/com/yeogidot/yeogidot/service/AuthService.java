@@ -23,8 +23,6 @@ import com.yeogidot.yeogidot.repository.UserRepository;
 
 import com.yeogidot.yeogidot.security.JwtTokenProvider;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -46,7 +44,7 @@ public class AuthService {
     private final PhotoRepository photoRepository;
     private final TravelRepository travelRepository;
     private final CommentRepository commentRepository;
-    private final GcsService gcsService;
+    private final R2DeletionTaskService r2DeletionTasks;
 
     private static final String BLACKLIST_PREFIX = "blacklist:";
     private static final String SIGNUP_IP_PREFIX = "signup_ip:";
@@ -209,11 +207,10 @@ public class AuthService {
             throw new IllegalArgumentException("비밀번호가 일치하지 않습니다.");
         }
 
-        // 1. DB 삭제 후에도 사용할 수 있도록 R2 URL만 미리 보관한다.
+        // 1. 사진 R2 파일 삭제 작업을 회원 데이터 삭제와 같은 트랜잭션에 저장한다.
+        //    커밋되면 작업자가 원본과 지도 썸네일을 지우고, 실패하면 재시도한다. 롤백되면 작업도 남지 않는다.
         List<Photo> allPhotos = photoRepository.findByUserId(userId);
-        List<String> fileUrlsToDelete = allPhotos.stream()
-                .flatMap(photo -> photo.storageFileUrls().stream())
-                .toList();
+        allPhotos.forEach(photo -> r2DeletionTasks.enqueue(photo.getFilePath()));
 
         // 2. 내가 다른 사람 사진에 작성한 댓글 삭제 (writer_id = userId)
         commentRepository.deleteByWriterId(userId);
@@ -233,46 +230,10 @@ public class AuthService {
         userRepository.delete(user);
         log.info("회원탈퇴 완료 - userId: {}, email: {}", userId, user.getEmail());
 
-        // DB 커밋에 성공한 경우에만 외부 저장소 파일을 삭제한다.
-        deleteR2FilesAfterCommit(fileUrlsToDelete);
-
         // 7. 기존 토큰 Redis 블랙리스트 등록 (탈퇴 후 즉시 무효화)
         if (token != null) {
             logout(token);
             log.info("탈퇴 토큰 블랙리스트 등록 완료 - userId: {}", userId);
-        }
-    }
-
-    private void deleteR2FilesAfterCommit(List<String> fileUrls) {
-        if (fileUrls.isEmpty()) {
-            return;
-        }
-
-        List<String> immutableFileUrls = List.copyOf(fileUrls);
-        if (TransactionSynchronizationManager.isSynchronizationActive() &&
-                TransactionSynchronizationManager.isActualTransactionActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    deleteR2FilesSafely(immutableFileUrls);
-                }
-            });
-            return;
-        }
-
-        log.warn("활성 트랜잭션이 없어 R2 파일을 즉시 삭제합니다.");
-        deleteR2FilesSafely(immutableFileUrls);
-    }
-
-    private void deleteR2FilesSafely(List<String> fileUrls) {
-        for (String fileUrl : fileUrls) {
-            try {
-                gcsService.deleteFile(fileUrl);
-                log.info("DB 커밋 후 R2 사진 삭제 완료 - fileUrl: {}", fileUrl);
-            } catch (Exception exception) {
-                // DB는 이미 커밋됐으므로 예외를 전파해 성공한 요청을 500으로 바꾸지 않는다.
-                log.error("DB 커밋 후 R2 사진 삭제 실패 - 재삭제 필요: {}", fileUrl, exception);
-            }
         }
     }
 
