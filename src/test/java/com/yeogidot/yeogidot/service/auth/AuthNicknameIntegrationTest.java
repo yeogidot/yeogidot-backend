@@ -1,7 +1,7 @@
 package com.yeogidot.yeogidot.service.auth;
 
 import com.yeogidot.yeogidot.service.AuthService;
-import com.yeogidot.yeogidot.service.GcsService;
+import com.yeogidot.yeogidot.service.R2DeletionTaskService;
 import com.yeogidot.yeogidot.service.LoginAttemptService;
 import com.yeogidot.yeogidot.dto.SignupRequest;
 import com.yeogidot.yeogidot.entity.User;
@@ -213,6 +213,6 @@ class AuthNicknameIntegrationTest {
         @Bean JwtTokenProvider jwtTokenProvider() { return mock(JwtTokenProvider.class); }
         @Bean LoginAttemptService loginAttemptService() { return mock(LoginAttemptService.class); }
         @Bean StringRedisTemplate redisTemplate() { return mock(StringRedisTemplate.class); }
-        @Bean GcsService gcsService() { return mock(GcsService.class); }
+        @Bean R2DeletionTaskService r2DeletionTasks() { return mock(R2DeletionTaskService.class); }
     }
 }

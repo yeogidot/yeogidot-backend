@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -169,6 +170,44 @@ class PhotoUploadCompensationTest {
         verify(gcsService).deleteFile(uploadedUrlB);
         verify(gcsService).deleteFile(uploadedUrlC);
         verify(photoRepository, never()).save(any());
+    }
+
+    @Test
+    void 보상_삭제가_실패하면_R2_삭제_작업으로_등록해_재시도하게_한다() throws Exception {
+        String uploadedUrl = "https://cdn.example.com/compensation-delete-failure.png";
+        MultipartFile file = png("compensation-delete-failure.png");
+        String metadata = """
+                [{"originalName": "compensation-delete-failure.png", "takenAt": "2026-07-30T10:00:00",
+                  "latitude": 37.5665, "longitude": 126.9780}]
+                """;
+
+        when(gcsService.uploadFile(file)).thenReturn(uploadedUrl);
+        when(geoCodingService.getDistrictFromCoordinates(any(BigDecimal.class), any(BigDecimal.class)))
+                .thenThrow(new IllegalStateException("Kakao API failure"));
+        doThrow(new IllegalStateException("R2 unavailable")).when(gcsService).deleteFile(uploadedUrl);
+
+        assertThrows(RuntimeException.class, () -> photoService.uploadPhotos(List.of(file), metadata, owner));
+
+        verify(gcsService).deleteFile(uploadedUrl);
+        verify(r2DeletionTasks).enqueueOrphans(List.of(uploadedUrl));
+    }
+
+    @Test
+    void 보상_삭제에_성공하면_삭제_작업을_등록하지_않는다() throws Exception {
+        String uploadedUrl = "https://cdn.example.com/compensation-delete-success.png";
+        MultipartFile file = png("compensation-delete-success.png");
+        String metadata = """
+                [{"originalName": "compensation-delete-success.png", "takenAt": "2026-07-30T10:00:00",
+                  "latitude": 37.5665, "longitude": 126.9780}]
+                """;
+
+        when(gcsService.uploadFile(file)).thenReturn(uploadedUrl);
+        when(geoCodingService.getDistrictFromCoordinates(any(BigDecimal.class), any(BigDecimal.class)))
+                .thenThrow(new IllegalStateException("Kakao API failure"));
+
+        assertThrows(RuntimeException.class, () -> photoService.uploadPhotos(List.of(file), metadata, owner));
+
+        verify(r2DeletionTasks, never()).enqueueOrphans(any());
     }
 
     private MultipartFile png(String filename) throws IOException {

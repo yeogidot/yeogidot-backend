@@ -37,6 +37,17 @@ public class R2DeletionTaskService {
         return repository.save(R2DeletionTask.pending(fileUrl, clock.instant())).getId();
     }
 
+    /**
+     * DB 기록 없이 R2에만 남은 파일(업로드 실패 후 보상 삭제에 실패한 파일)을 별도 트랜잭션으로 등록한다.
+     * 지울 DB 행이 없으므로 다른 변경과 묶을 트랜잭션이 없다. 등록 후 작업자가 재시도한다.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public List<Long> enqueueOrphans(List<String> fileUrls) {
+        return fileUrls.stream()
+                .map(fileUrl -> repository.save(R2DeletionTask.pending(fileUrl, clock.instant())).getId())
+                .toList();
+    }
+
     @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
     public List<Long> readyIds() {
         return repository.findReadyIds(List.of(R2DeletionTask.Status.PENDING,

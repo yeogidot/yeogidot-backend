@@ -383,6 +383,22 @@ public class PhotoService {
         });
     }
 
+    /** 즉시 지우지 못한 파일은 R2 삭제 작업으로 넘겨 작업자가 재시도하게 한다. */
+    private void enqueueUndeletedUploads(Queue<String> uploadedUrls) {
+        List<String> remaining = new ArrayList<>(uploadedUrls);
+        if (remaining.isEmpty()) {
+            return;
+        }
+        try {
+            r2DeletionTasks.enqueueOrphans(remaining);
+            uploadedUrls.removeAll(remaining);
+            log.info("R2 업로드 보상 삭제 작업 등록: {}개", remaining.size());
+        } catch (RuntimeException exception) {
+            // DB까지 실패하면 등록할 곳이 없다. URL을 로그로 남겨 수동 정리할 수 있게 한다.
+            log.error("R2 업로드 보상 삭제 작업 등록 실패 - 수동 정리 필요: {}", remaining, exception);
+        }
+    }
+
     private void compensateUploadedFiles(
             Queue<String> uploadedUrls,
             AtomicBoolean compensationInProgress
@@ -401,10 +417,10 @@ public class PhotoService {
                     uploadedUrls.remove(fileUrl);
                     log.info("🗑️ R2 업로드 보상 삭제: {}", fileUrl);
                 } catch (Exception deleteException) {
-                    // 실패 URL은 큐에 남겨 트랜잭션 종료 콜백에서 한 번 더 시도할 수 있게 한다.
-                    log.error("R2 업로드 보상 삭제 실패 - 재삭제 필요: {}", fileUrl, deleteException);
+                    log.warn("R2 업로드 보상 삭제 실패 - 삭제 작업으로 등록: {}", fileUrl, deleteException);
                 }
             }
+            enqueueUndeletedUploads(uploadedUrls);
         } finally {
             compensationInProgress.set(false);
         }

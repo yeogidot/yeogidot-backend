@@ -42,13 +42,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -145,7 +141,7 @@ class DeletionR2ConsistencyTest {
                 photoRepository,
                 travelRepository,
                 commentRepository,
-                gcsService
+                r2DeletionTasks
         );
 
         owner = User.builder()
@@ -235,10 +231,13 @@ class DeletionR2ConsistencyTest {
     }
 
     @Test
-    void 회원탈퇴는_DB_커밋후_R2파일을_삭제한다() throws InterruptedException {
+    void 회원탈퇴는_원본_URL로_작업을_저장하고_R2를_직접_호출하지_않는다() {
         DeleteAccountRequest request = deleteAccountRequest();
 
-        assertR2DeletedAfterCommit(() -> authService.deleteAccount(USER_ID, request, null));
+        executeInTransaction(new RecordingTransactionManager(false),
+                () -> authService.deleteAccount(USER_ID, request, null));
+        verify(r2DeletionTasks).enqueue(PHOTO_URL);
+        verifyNoInteractions(gcsService);
     }
 
     private void assertR2NotDeletedWhenCommitFails(Runnable operation) {
@@ -250,23 +249,6 @@ class DeletionR2ConsistencyTest {
         );
 
         verify(gcsService, never()).deleteFile(PHOTO_URL);
-    }
-
-    private void assertR2DeletedAfterCommit(Runnable operation) throws InterruptedException {
-        RecordingTransactionManager transactionManager = new RecordingTransactionManager(false);
-        AtomicBoolean deletedAfterCommit = new AtomicBoolean(false);
-        CountDownLatch deleteCalled = new CountDownLatch(1);
-
-        doAnswer(invocation -> {
-            deletedAfterCommit.set(transactionManager.isCommitted());
-            deleteCalled.countDown();
-            return null;
-        }).when(gcsService).deleteFile(PHOTO_URL);
-
-        executeInTransaction(transactionManager, operation);
-
-        assertTrue(deleteCalled.await(1, TimeUnit.SECONDS), "R2 파일 삭제가 호출되어야 한다.");
-        assertTrue(deletedAfterCommit.get(), "R2 파일 삭제는 DB 커밋이 성공한 뒤에 실행되어야 한다.");
     }
 
     private void executeInTransaction(RecordingTransactionManager transactionManager, Runnable operation) {
