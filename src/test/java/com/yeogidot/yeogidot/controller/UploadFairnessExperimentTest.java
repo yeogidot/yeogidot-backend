@@ -47,6 +47,7 @@ import static org.mockito.Mockito.when;
  * - 실행: RUN_UPLOAD_EXPERIMENT=true ./gradlew test --tests "*UploadFairnessExperimentTest"
  *   선택: UPLOAD_EXPERIMENT_R2_DELAY_MS(기본 1500), UPLOAD_EXPERIMENT_REPEAT(기본 3),
  *         UPLOAD_EXPERIMENT_LARGE_SIZES(큰 업로드 1건의 사진 수, 기본 20,49. 50장부터는 Tomcat 파트 수 한도로 거부된다)
+ *         UPLOAD_EXPERIMENT_LARGE_COUNTS(동시에 올리는 20장 업로드 건수, 기본 3)
  * 결과: build/reports/upload-experiment/fairness.md
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -95,7 +96,10 @@ class UploadFairnessExperimentTest {
             int photos = Integer.parseInt(size.trim());
             scenarios.add(new Scenario(photos + "장 업로드 1건 진행 중", 1, photos));
         }
-        scenarios.add(new Scenario("20장 업로드 3건 진행 중", 3, 20));
+        for (String count : System.getenv().getOrDefault("UPLOAD_EXPERIMENT_LARGE_COUNTS", "3").split(",")) {
+            int uploads = Integer.parseInt(count.trim());
+            scenarios.add(new Scenario("20장 업로드 " + uploads + "건 진행 중", uploads, 20));
+        }
 
         upload(token(), 1); // 워밍업
 

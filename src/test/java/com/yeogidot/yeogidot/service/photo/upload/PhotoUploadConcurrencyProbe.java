@@ -133,7 +133,7 @@ final class PhotoUploadConcurrencyProbe {
                 requests.add(callers.submit(() -> upload(observed, false)));
             }
             validation.awaitEntered();
-            int waiting = awaitSemaphoreWaiters(2);
+            int waiting = awaitQueuedRequests(2);
             assertThat(validation.active.get()).isEqualTo(3);
             assertThat(validation.peak.get()).isEqualTo(3);
             assertThat(uploads.get()).as("검증이 해제되기 전에는 업로드를 시작하지 않는다").isZero();
@@ -144,7 +144,7 @@ final class PhotoUploadConcurrencyProbe {
             verify(photos, times(5)).save(any(Photo.class));
             verifyNoInteractions(geocoding);
             return evidence("requestCount", 5, "validationStreamPeak", validation.peak.get(), "uploadsBeforeValidationRelease", 0,
-                    "observedSemaphoreWaiters", waiting, "completedRequests", 5, "observation", "real ImageIO validation stream reads held by a test latch");
+                    "observedQueuedRequests", waiting, "completedRequests", 5, "observation", "real ImageIO validation stream reads held by a test latch");
         } finally {
             validation.open();
             shutdown(callers);
@@ -187,7 +187,7 @@ final class PhotoUploadConcurrencyProbe {
                 requests.add(callers.submit(() -> upload(file, false)));
             }
             validation.awaitEntered();
-            int waiting = awaitSemaphoreWaiters(2);
+            int waiting = awaitQueuedRequests(2);
             assertThat(uploads.active.get()).isEqualTo(2);
             assertThat(validation.active.get()).isEqualTo(1);
             assertThat(validation.peak.get()).isEqualTo(1);
@@ -195,7 +195,7 @@ final class PhotoUploadConcurrencyProbe {
             for (Future<List<Photo>> request : requests) assertThat(get(request)).hasSize(1);
             verify(photos, times(5)).save(any(Photo.class));
             return evidence("heldUploads", 2, "validationEntriesWhileUploadsHeld", 1,
-                    "observedSemaphoreWaiters", waiting, "combinedActiveWhileHeld", 3, "completedRequests", 5);
+                    "observedQueuedRequests", waiting, "combinedActiveWhileHeld", 3, "completedRequests", 5);
         } finally {
             validation.open(); uploads.open(); shutdown(callers);
         }
@@ -218,7 +218,7 @@ final class PhotoUploadConcurrencyProbe {
                 requests.add(callers.submit(() -> upload(file, false)));
             }
             upload.awaitEntered();
-            int waiting = awaitSemaphoreWaiters(2);
+            int waiting = awaitQueuedRequests(2);
             assertThat(calls.get()).as("3개를 잡아 둔 동안 나머지 요청은 업로드에 진입할 수 없다").isEqualTo(3);
             assertThat(upload.active.get()).isEqualTo(3);
             upload.open();
@@ -228,7 +228,7 @@ final class PhotoUploadConcurrencyProbe {
             assertThat(upload.active.get()).isZero();
             verify(photos, times(5)).save(any(Photo.class));
             verifyNoInteractions(geocoding);
-            return evidence("requestCount", 5, "uploadPeak", upload.peak.get(), "observedSemaphoreWaiters", waiting,
+            return evidence("requestCount", 5, "uploadPeak", upload.peak.get(), "observedQueuedRequests", waiting,
                     "uploadsBeforeRelease", 3, "completedRequests", 5);
         } finally {
             upload.open();
@@ -356,24 +356,26 @@ final class PhotoUploadConcurrencyProbe {
         }
     }
 
-    private static int awaitSemaphoreWaiters(int expected) {
+    /** 결과를 기다리는 요청 스레드 중 처리 중인 3개를 뺀 나머지가 차례를 기다리는 요청이다. */
+    private static int awaitQueuedRequests(int expected) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
-        int waiting = 0;
+        int queued = 0;
         while (System.nanoTime() < deadline) {
-            waiting = 0;
+            int blocked = 0;
             for (var info : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
                 boolean serviceFrame = false;
-                boolean semaphoreFrame = false;
+                boolean joinFrame = false;
                 for (StackTraceElement frame : info.getStackTrace()) {
                     serviceFrame |= frame.getClassName().equals(PhotoService.class.getName());
-                    semaphoreFrame |= frame.getClassName().equals("java.util.concurrent.Semaphore") && frame.getMethodName().equals("acquire");
+                    joinFrame |= frame.getClassName().equals("java.util.concurrent.CompletableFuture") && (frame.getMethodName().equals("join") || frame.getMethodName().equals("get"));
                 }
-                if (serviceFrame && semaphoreFrame) waiting++;
+                if (serviceFrame && joinFrame) blocked++;
             }
-            if (waiting >= expected) return waiting;
+            queued = blocked - 3;
+            if (queued >= expected) return queued;
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
         }
-        throw new AssertionError("Expected semaphore waiters=" + expected + ", observed=" + waiting);
+        throw new AssertionError("Expected queued requests=" + expected + ", observed=" + queued);
     }
 
     private static Map<String, Object> evidence(Object... values) {

@@ -45,8 +45,9 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
@@ -56,8 +57,9 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class PhotoService {
 
-    // 내용 검증과 압축·업로드가 같은 3개 권한을 공유한다. 해상도·대기열 크기 제한은 아니다.
-    private static final Semaphore uploadSemaphore = new Semaphore(3);
+    // 내용 검증과 압축·업로드를 합쳐 서버 전체에서 동시에 3개만 실행한다. 해상도·대기열 크기 제한은 아니다.
+    // 대기 중인 사용자끼리 사진을 한 장씩 번갈아 처리해, 큰 업로드 하나가 다른 사용자를 막지 않게 한다.
+    private static final FairTaskQueue uploadTasks = new FairTaskQueue(3, "photo-upload-");
 
     private final PhotoRepository photoRepository;
     private final CommentRepository commentRepository;
@@ -128,7 +130,7 @@ public class PhotoService {
     private List<Photo> doUploadPhotos(List<MultipartFile> files, String metadataJson, User user,
                                        long serviceStarted) throws IOException {
         try (var timing = UploadTiming.start("validation_total")) {
-            validateUploadFiles(files);
+            validateUploadFiles(files, uploadOwner(user));
             timing.success();
         }
 
@@ -141,7 +143,12 @@ public class PhotoService {
         return processUploadFiles(files, metaList, user, serviceStarted);
     }
 
-    private void validateUploadFiles(List<MultipartFile> files) {
+    /** 같은 사용자가 여러 요청으로 나눠 올려도 차례를 하나만 받는다. */
+    private static Object uploadOwner(User user) {
+        return user != null && user.getId() != null ? user.getId() : new Object();
+    }
+
+    private void validateUploadFiles(List<MultipartFile> files, Object owner) {
         // 파일 타입 검증 (MIME 타입 + 확장자 + 실제 이미지 내용 검사)
         for (int i = 0; i < files.size(); i++) {
             MultipartFile file = files.get(i);
@@ -177,7 +184,7 @@ public class PhotoService {
                 // JNI 로딩 실패 및 리눅스 배포 환경 네이티브 바이너리 불일치 위험이 있어 미적용
                 // WebP는 MIME 타입 + 확장자 2단계 검증으로 충분하다고 판단하여 내용 검사 건너뜀
                 if (!ext.equals(".webp")) {
-                    validateImageContents(file);
+                    validateImageContents(file, owner);
                 }
             }
         }
@@ -215,6 +222,7 @@ public class PhotoService {
         registerUploadRollbackCompensation(uploadedUrls, compensationInProgress);
 
         // 비동기 병렬처리: R2 업로드 + 카카오 API를 여러 사진에서 동시에 실행
+        Object owner = uploadOwner(user);
         List<CompletableFuture<Photo>> futures = new ArrayList<>();
 
         for (int i = 0; i < files.size(); i++) {
@@ -224,17 +232,9 @@ public class PhotoService {
             final UploadTiming.Context requestContext = UploadTiming.current();
             final long submitted = System.nanoTime();
 
-            CompletableFuture<Photo> future = CompletableFuture.supplyAsync(() -> {
+            CompletableFuture<Photo> future = uploadTasks.submit(owner, () -> {
                 try (var ignored = UploadTiming.bind(requestContext == null ? null : requestContext.photo(index + 1))) {
                     UploadTiming.elapsed("executor_wait", submitted, "STARTED");
-                    try (var timing = UploadTiming.start("upload_permit_wait")) {
-                        // Semaphore 획득: 최대 3장만 동시 실행, 나머지는 대기
-                        uploadSemaphore.acquire();
-                        timing.success();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new RuntimeException("업로드 대기 중 인터럽트", e);
-                    }
                     try {
                         log.info("----- 사진 {}/{} 처리 시작 (병렬) -----", index + 1, files.size());
 
@@ -277,8 +277,6 @@ public class PhotoService {
 
                     } catch (IOException e) {
                         throw new RuntimeException(index + 1 + "번 사진 처리 실패", e);
-                    } finally {
-                        uploadSemaphore.release(); // 반드시 반환 (예외 발생해도)
                     }
                 }
             });
@@ -339,28 +337,36 @@ public class PhotoService {
         return savedPhotos;
     }
 
-    private void validateImageContents(MultipartFile file) {
-        boolean acquired = false;
+    private void validateImageContents(MultipartFile file, Object owner) {
+        UploadTiming.Context context = UploadTiming.current();
+        long submitted = System.nanoTime();
+        CompletableFuture<Void> validation = uploadTasks.submit(owner, () -> {
+            try (var ignored = UploadTiming.bind(context)) {
+                UploadTiming.elapsed("validation_wait", submitted, "STARTED");
+                readImageContents(file);
+                return null;
+            }
+        });
         try {
-            try (var timing = UploadTiming.start("validation_permit_wait")) {
-                uploadSemaphore.acquire();
-                acquired = true;
-                timing.success();
-            }
-            try (var timing = UploadTiming.start("image_validation"); InputStream input = file.getInputStream()) {
-                BufferedImage image = ImageIO.read(input);
-                if (image == null) throw new IllegalArgumentException(
-                        "유효하지 않은 이미지 파일입니다: " + file.getOriginalFilename() + ". 실제 이미지 데이터가 아닙니다.");
-                image.flush();
-                timing.success();
-            }
+            validation.get();
         } catch (InterruptedException exception) {
+            validation.cancel(false); // 아직 차례가 오지 않았다면 실행하지 않는다.
             Thread.currentThread().interrupt();
             throw new IllegalStateException("이미지 검증 대기 중 인터럽트", exception);
+        } catch (ExecutionException exception) {
+            throw unwrapAsyncFailure(new CompletionException(exception.getCause()));
+        }
+    }
+
+    private void readImageContents(MultipartFile file) {
+        try (var timing = UploadTiming.start("image_validation"); InputStream input = file.getInputStream()) {
+            BufferedImage image = ImageIO.read(input);
+            if (image == null) throw new IllegalArgumentException(
+                    "유효하지 않은 이미지 파일입니다: " + file.getOriginalFilename() + ". 실제 이미지 데이터가 아닙니다.");
+            image.flush();
+            timing.success();
         } catch (IOException exception) {
             throw new IllegalArgumentException("이미지 파일을 읽는 중 오류가 발생했습니다: " + file.getOriginalFilename(), exception);
-        } finally {
-            if (acquired) uploadSemaphore.release();
         }
     }
 

@@ -67,7 +67,7 @@ class UploadTimingIntegrationTest {
             tx.executeWithoutResult(status -> upload(2));
         }
         assertThat(jdbc.queryForObject("select count(*) from saved_photo", Integer.class)).isEqualTo(2);
-        for (String stage : List.of("validation_total", "metadata_parse", "executor_wait", "upload_permit_wait",
+        for (String stage : List.of("validation_total", "metadata_parse", "executor_wait",
                 "file_prepare", "r2_request_prepare", "r2_put_object", "geocoding", "db_save_flush", "upload_service")) {
             assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("request_id=request-a", "stage=" + stage + " "));
         }
