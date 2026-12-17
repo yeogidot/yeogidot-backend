@@ -84,6 +84,54 @@ class FairTaskQueueTest {
         assertThat(executed.get()).isZero();
     }
 
+    @Test
+    void 실행_중인_무게_합이_한도를_넘지_않게_기다린다() throws Exception {
+        FairTaskQueue queue = new FairTaskQueue(3, 10, "fair-weight-");
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger peak = new AtomicInteger();
+        List<CompletableFuture<Integer>> all = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            all.add(queue.submit(i % 3, 6, () -> {
+                peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+                sleep(20);
+                return active.decrementAndGet();
+            }));
+        }
+        CompletableFuture.allOf(all.toArray(CompletableFuture[]::new)).get(10, TimeUnit.SECONDS);
+
+        assertThat(peak.get()).isEqualTo(1); // 6 + 6 > 10
+    }
+
+    @Test
+    void 무게_합이_한도_안이면_자리_수만큼_함께_실행한다() throws Exception {
+        FairTaskQueue queue = new FairTaskQueue(3, 10, "fair-light-");
+        CountDownLatch three = new CountDownLatch(3);
+        List<CompletableFuture<Boolean>> all = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            all.add(queue.submit(i, 3, () -> { three.countDown(); await(three); return true; }));
+        }
+
+        assertThat(CompletableFuture.allOf(all.toArray(CompletableFuture[]::new))
+                .thenApply(ignored -> true).get(5, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void 한도보다_무거운_작업도_혼자_실행한다() throws Exception {
+        FairTaskQueue queue = new FairTaskQueue(3, 10, "fair-heavy-");
+
+        assertThat(queue.submit("a", 50, () -> "완료").get(5, TimeUnit.SECONDS)).isEqualTo("완료");
+        assertThat(queue.submit("a", 5, () -> "다음").get(5, TimeUnit.SECONDS)).isEqualTo("다음");
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(exception);
+        }
+    }
+
     private static void await(CountDownLatch latch) {
         try {
             if (!latch.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("대기 시간 초과");

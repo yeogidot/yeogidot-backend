@@ -18,6 +18,7 @@ import com.yeogidot.yeogidot.observability.UploadTiming;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -57,10 +58,6 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class PhotoService {
 
-    // 내용 검증과 압축·업로드를 합쳐 서버 전체에서 동시에 3개만 실행한다. 해상도·대기열 크기 제한은 아니다.
-    // 대기 중인 사용자끼리 사진을 한 장씩 번갈아 처리해, 큰 업로드 하나가 다른 사용자를 막지 않게 한다.
-    private static final FairTaskQueue uploadTasks = new FairTaskQueue(3, "photo-upload-");
-
     private final PhotoRepository photoRepository;
     private final CommentRepository commentRepository;
     private final GcsService gcsService;
@@ -76,14 +73,20 @@ public class PhotoService {
     @Value("${app.frontend.base-url}")
     private String frontendBaseUrl;
 
+    // 내용 검사·압축(CPU)과 압축 없는 R2 업로드(대기)를 따로 제한한다. 사용자끼리는 한 장씩 번갈아 처리한다.
+    private UploadTaskQueues uploadQueues = UploadTaskQueues.defaults();
+
     @Autowired
     public PhotoService(PhotoRepository photoRepository, CommentRepository commentRepository, GcsService gcsService,
                         GeoCodingService geoCodingService, ObjectMapper objectMapper,
                         TravelDayRepository travelDayRepository, OwnershipValidator ownershipValidator,
                         R2DeletionTaskService r2DeletionTasks, UserRepository userRepository,
-                        PlatformTransactionManager transactionManager) {
+                        PlatformTransactionManager transactionManager,
+                        ObjectProvider<UploadTaskQueues> uploadQueues) {
         this(photoRepository, commentRepository, gcsService, geoCodingService, objectMapper, travelDayRepository,
                 ownershipValidator, r2DeletionTasks, userRepository, new TransactionTemplate(transactionManager));
+        // 일부 테스트처럼 PhotoService만 등록한 경우에는 기본 설정을 쓴다.
+        this.uploadQueues = uploadQueues.getIfAvailable(UploadTaskQueues::defaults);
     }
 
     /**
@@ -232,7 +235,7 @@ public class PhotoService {
             final UploadTiming.Context requestContext = UploadTiming.current();
             final long submitted = System.nanoTime();
 
-            CompletableFuture<Photo> future = uploadTasks.submit(owner, () -> {
+            CompletableFuture<Photo> future = uploadQueues.submitUpload(owner, file, () -> {
                 try (var ignored = UploadTiming.bind(requestContext == null ? null : requestContext.photo(index + 1))) {
                     UploadTiming.elapsed("executor_wait", submitted, "STARTED");
                     try {
@@ -340,7 +343,7 @@ public class PhotoService {
     private void validateImageContents(MultipartFile file, Object owner) {
         UploadTiming.Context context = UploadTiming.current();
         long submitted = System.nanoTime();
-        CompletableFuture<Void> validation = uploadTasks.submit(owner, () -> {
+        CompletableFuture<Void> validation = uploadQueues.submitCpuTask(owner, () -> {
             try (var ignored = UploadTiming.bind(context)) {
                 UploadTiming.elapsed("validation_wait", submitted, "STARTED");
                 readImageContents(file);

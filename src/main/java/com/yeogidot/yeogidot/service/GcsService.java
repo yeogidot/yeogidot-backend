@@ -175,13 +175,19 @@ public class GcsService {
     }
 
     /**
+     * 업로드 전에 서버에서 다시 압축하는 파일인지 정한다. 확장자가 아니라 MIME 타입으로 정하며,
+     * 그 밖의 파일(WebP 등)은 CPU를 거의 쓰지 않고 그대로 R2로 보낸다.
+     */
+    public static boolean compressesBeforeUpload(MultipartFile file) {
+        String contentType = file.getContentType();
+        return "image/jpeg".equals(contentType) || "image/png".equals(contentType);
+    }
+
+    /**
      * 이미지 압축 (JPEG/PNG → 품질 90%로 압축)
      */
     private byte[] compressIfImage(MultipartFile file) throws IOException {
-        String contentType = file.getContentType();
-
-        if (contentType == null ||
-                (!contentType.equals("image/jpeg") && !contentType.equals("image/png"))) {
+        if (!compressesBeforeUpload(file)) {
             return file.getBytes();
         }
 
