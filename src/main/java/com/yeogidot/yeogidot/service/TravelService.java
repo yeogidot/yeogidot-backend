@@ -303,6 +303,13 @@ public class TravelService {
         int deletedDayNumber = day.getDayNumber();
         Long travelId = travel.getId();
 
+        // 대표 사진이 이 일차에 있으면 비운다. 지운 사진 ID가 남으면 그 ID를 다시 보내는 여행 수정이 실패한다.
+        Long representativePhotoId = travel.getRepresentativePhotoId();
+        if (representativePhotoId != null
+                && photos.stream().anyMatch(photo -> representativePhotoId.equals(photo.getId()))) {
+            travel.updateRepresentativePhoto(null);
+        }
+
         // 사진별 삭제 작업을 같은 트랜잭션에 기록한다. 작업자가 원본과 썸네일을 삭제한다.
         photos.stream()
                 .map(Photo::getFilePath)
