@@ -666,6 +666,14 @@ public class PhotoService {
                 for (int i = 0; i < days.size(); i++) {
                     days.get(i).updateDayNumber(i + 1);
                 }
+
+                // 첫날이나 마지막 날이 지워졌을 수 있어 남은 일차로 여행 기간을 다시 정한다.
+                // 남은 일차가 없으면 일차 삭제와 같게 기존 기간을 둔다.
+                if (!days.isEmpty()) {
+                    travel.updateDates(
+                            days.stream().map(TravelDay::getDate).min(Comparator.naturalOrder()).orElseThrow(),
+                            days.stream().map(TravelDay::getDate).max(Comparator.naturalOrder()).orElseThrow());
+                }
             }
         }
 
