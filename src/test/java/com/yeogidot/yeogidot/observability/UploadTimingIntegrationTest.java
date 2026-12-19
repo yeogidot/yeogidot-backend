@@ -2,6 +2,7 @@ package com.yeogidot.yeogidot.observability;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yeogidot.yeogidot.dto.TravelDto;
+import com.yeogidot.yeogidot.support.TestImages;
 import com.yeogidot.yeogidot.entity.*;
 import com.yeogidot.yeogidot.repository.*;
 import com.yeogidot.yeogidot.security.OwnershipValidator;
@@ -178,7 +179,7 @@ class UploadTimingIntegrationTest {
     @Test void 메타데이터_오류는_검증_성공과_구분하고_원문을_노출하지_않는다() {
         try (var ignored = UploadTiming.bind(new UploadTiming.Context("metadata", "photo_upload", 0))) {
             assertThatThrownBy(() -> service.uploadPhotos(List.of(new MockMultipartFile(
-                    "files", "test.webp", "image/webp", new byte[]{1})), "secret-metadata", user))
+                    "files", "test.webp", "image/webp", TestImages.webp(16))), "secret-metadata", user))
                     .isInstanceOf(IllegalArgumentException.class);
         }
         assertThat(logs.lines).anySatisfy(line -> assertThat(line).contains("stage=validation_total ", "outcome=SUCCESS"));
@@ -256,7 +257,7 @@ class UploadTimingIntegrationTest {
 
     private void upload(PhotoService target, int count) {
         var files = java.util.stream.IntStream.range(0, count).mapToObj(i ->
-                new MockMultipartFile("files", "private-file-" + i + ".webp", "image/webp", new byte[]{1, 2, 3})).toList();
+                new MockMultipartFile("files", "private-file-" + i + ".webp", "image/webp", TestImages.webp(16))).toList();
         String metadata = "[" + String.join(",", java.util.Collections.nCopies(count,
                 "{\"originalName\":\"secret-metadata\",\"takenAt\":\"2026-10-17T10:00:00\",\"latitude\":1,\"longitude\":1}")) + "]";
         try { target.uploadPhotos(List.copyOf(files), metadata, user); }
