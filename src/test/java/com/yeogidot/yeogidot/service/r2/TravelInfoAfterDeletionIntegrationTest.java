@@ -54,13 +54,13 @@ class TravelInfoAfterDeletionIntegrationTest {
     @Autowired private PlatformTransactionManager transactionManager;
 
     @Test
-    void 대표_사진이_있던_일차를_지우면_대표_사진을_비우고_여행_수정이_실패하지_않는다() {
+    void 대표_사진이_있던_일차를_지우면_남은_사진으로_대표_사진을_정하고_여행_수정이_실패하지_않는다() {
         Fixture fixture = seedTwoDays();
 
         travelService.deleteTravelDay(fixture.day1Id(), fixture.owner());
 
         TravelDto.DetailResponse detail = travelService.getTravelDetail(fixture.travelId(), fixture.owner());
-        assertThat(detail.getRepresentativePhotoId()).isNull();
+        assertThat(detail.getRepresentativePhotoId()).isEqualTo(fixture.day2Photo());
         // 앱의 여행 수정 화면은 상세 응답의 대표 사진 ID를 그대로 다시 보낸다.
         TravelUpdateRequest request = update("제목 변경", List.of(fixture.day2Photo()));
         request.setRepresentativePhotoId(detail.getRepresentativePhotoId());

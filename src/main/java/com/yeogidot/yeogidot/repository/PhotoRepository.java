@@ -67,4 +67,12 @@ public interface PhotoRepository extends JpaRepository<Photo, Long> {
     List<Photo> findByUserIdAndTravelDayIsNull(Long userId);
 
     long countByTravelDayId(Long travelDayId);
+
+    // 대표사진 후보 순서: 촬영시각이 가장 이른 사진, 촬영시각이 없는 사진은 먼저 올린 순서로 뒤에 둔다.
+    @Query("""
+            SELECT p.id FROM Photo p JOIN p.travelDay d
+            WHERE d.travel.id = :travelId
+            ORDER BY CASE WHEN p.takenAt IS NULL THEN 1 ELSE 0 END, p.takenAt, d.dayNumber, p.id
+            """)
+    List<Long> findRepresentativeCandidateIds(@Param("travelId") Long travelId, Pageable page);
 }

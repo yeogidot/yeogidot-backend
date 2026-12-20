@@ -340,6 +340,9 @@ public class TravelService {
 
         // 일차 삭제 후 여행의 startDate/endDate 갱신
         updateTravelDates(travel);
+
+        // 대표사진이 이 일차에 있었으면 남은 사진 중 하나로 다시 정한다.
+        RepresentativePhotos.fillIfMissing(travel, photoRepository);
     }
 
     // === 여행 일차 수동 추가  ===
@@ -439,9 +442,12 @@ public class TravelService {
                     "본인의 사진만 추가할 수 있습니다."
             );
 
+            Travel sourceTravel = photo.getTravelDay() != null ? photo.getTravelDay().getTravel() : null;
+
             // 사진을 해당 TravelDay에 추가
             photo.setTravelDay(day);
             addedPhotos.add(photo);
+            RepresentativePhotos.afterMove(photoId, sourceTravel, day.getTravel(), photoRepository);
         }
 
         // 사진 추가 후 dayRegion 업데이트 (재조회 없이 직접 업데이트)
@@ -889,6 +895,9 @@ public class TravelService {
         } else if (request.getRepresentativePhotoId() != null) {
             travel.updateRepresentativePhoto(request.getRepresentativePhotoId());
         }
+
+        // 대표사진이 빠졌으면 남은 사진 중 하나로 다시 정한다.
+        RepresentativePhotos.fillIfMissing(travel, photoRepository);
 
         log.info("✅ 여행 수정 DB 작업 완료 - Travel ID: {}", travelId);
     }
