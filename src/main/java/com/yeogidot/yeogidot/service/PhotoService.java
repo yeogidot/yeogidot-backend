@@ -367,6 +367,11 @@ public class PhotoService {
     }
 
     private void validateImageContents(MultipartFile file, Object owner, UploadImageFormat expected) {
+        // 이미 끝난 작업은 결과를 받을 때(get) 인터럽트를 확인하지 않는다. 검사가 먼저 끝나도 인터럽트를 놓치지 않게
+        // 작업을 넣기 전에 확인한다.
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("이미지 검증 대기 중 인터럽트");
+        }
         UploadTiming.Context context = UploadTiming.current();
         long submitted = System.nanoTime();
         CompletableFuture<Void> validation = uploadQueues.submitCpuTask(owner, () -> {
