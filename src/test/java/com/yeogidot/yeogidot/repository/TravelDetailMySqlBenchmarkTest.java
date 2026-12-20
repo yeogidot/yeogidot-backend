@@ -182,7 +182,7 @@ class TravelDetailMySqlBenchmarkTest {
                 .title(travel.getTitle())
                 .trvRegion(travel.getTrvRegion())
                 .representativePhotoId(travel.getRepresentativePhotoId())
-                .shareUrl(travel.getShareUrl())
+                .shareUrl(travel.getShareToken())
                 .startDate(travel.getStartDate())
                 .endDate(travel.getEndDate())
                 .days(days)
