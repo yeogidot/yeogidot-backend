@@ -10,6 +10,7 @@ import com.yeogidot.yeogidot.exception.DuplicateNicknameException;
 import org.springframework.dao.DataIntegrityViolationException;
 import com.yeogidot.yeogidot.exception.TooManyRequestsException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import io.jsonwebtoken.JwtException;
 import java.util.concurrent.TimeUnit;
 
 import com.yeogidot.yeogidot.entity.Photo;
@@ -123,7 +124,13 @@ public class AuthService {
      * 로그아웃 - 토큰을 Redis 블랙리스트에 등록 (TTL = 토큰 남은 만료 시간)
      */
     public void logout(String token) {
-        long expiration = jwtTokenProvider.getExpiration(token);
+        long expiration;
+        try {
+            expiration = jwtTokenProvider.getExpiration(token);
+        } catch (JwtException | IllegalArgumentException e) {
+            // 만료되거나 형식이 틀린 토큰은 이미 쓸 수 없으므로 블랙리스트에 넣을 필요가 없다.
+            return;
+        }
         if (expiration > 0) {
             redisTemplate.opsForValue().set(
                     BLACKLIST_PREFIX + token,

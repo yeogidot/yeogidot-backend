@@ -237,7 +237,24 @@ public class PhotoService {
         if (files.size() != metaList.size()) {
             throw new IllegalArgumentException("파일 개수와 메타데이터 개수가 일치하지 않습니다.");
         }
+        // 범위를 벗어난 좌표는 DB 컬럼(DECIMAL) 저장에 실패해 500이 되거나, 지도에 잘못 찍힌다.
+        // 위치는 사진 EXIF에서 읽은 부가 정보라, 사진 한 장의 위치가 깨졌다고 업로드 전체를 막지 않고 위치 없이 저장한다.
+        int droppedLocations = 0;
+        for (PhotoMetaDto meta : metaList) {
+            if (!isValidCoordinate(meta.getLatitude(), 90) || !isValidCoordinate(meta.getLongitude(), 180)) {
+                meta.setLatitude(null);
+                meta.setLongitude(null);
+                droppedLocations++;
+            }
+        }
+        if (droppedLocations > 0) {
+            log.warn("범위를 벗어난 위치 정보 {}건은 위치 없이 저장합니다.", droppedLocations);
+        }
         return metaList;
+    }
+
+    private static boolean isValidCoordinate(Double value, double limit) {
+        return value == null || (value >= -limit && value <= limit);
     }
 
     private List<Photo> processUploadFiles(List<MultipartFile> files, List<PhotoMetaDto> metaList, User user,
@@ -698,7 +715,7 @@ public class PhotoService {
     @Transactional(readOnly = true)
     public Photo getPhotoById(Long id) {
         return photoRepository.findById(id)
-                .orElseThrow(() -> new IllegalStateException("사진을 찾을 수 없습니다. ID: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("사진을 찾을 수 없습니다. ID: " + id));
     }
 
     @Transactional(readOnly = true)

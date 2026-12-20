@@ -1,6 +1,8 @@
 package com.yeogidot.yeogidot.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.util.List;
@@ -14,6 +16,8 @@ import java.util.List;
 public class TravelUpdateRequest {
     
     @Schema(description = "여행 제목", example = "제주도 여행", nullable = true)
+    @Pattern(regexp = "(?s).*\\S.*", message = "여행 제목을 입력해주세요.")
+    @Size(max = 255, message = "여행 제목은 255자까지 입력할 수 있습니다.")
     private String title;
     
     @Schema(description = "대표 사진 ID (null로 설정 가능)", example = "123", nullable = true)

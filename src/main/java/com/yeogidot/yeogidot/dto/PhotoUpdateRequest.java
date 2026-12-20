@@ -1,6 +1,8 @@
 package com.yeogidot.yeogidot.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -20,8 +22,12 @@ public class PhotoUpdateRequest {
     private Long dayId;
     
     @Schema(description = "위도", example = "37.5665", nullable = true)
+    @DecimalMin(value = "-90", message = "위도는 -90에서 90 사이여야 합니다.")
+    @DecimalMax(value = "90", message = "위도는 -90에서 90 사이여야 합니다.")
     private Double latitude;
     
     @Schema(description = "경도", example = "126.9780", nullable = true)
+    @DecimalMin(value = "-180", message = "경도는 -180에서 180 사이여야 합니다.")
+    @DecimalMax(value = "180", message = "경도는 -180에서 180 사이여야 합니다.")
     private Double longitude;
 }

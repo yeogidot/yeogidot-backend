@@ -1,6 +1,7 @@
 package com.yeogidot.yeogidot.controller;
 
 import com.yeogidot.yeogidot.dto.TravelDto;
+import jakarta.validation.Valid;
 import com.yeogidot.yeogidot.exception.UnauthenticatedException;
 import com.yeogidot.yeogidot.security.AuthenticatedUser;
 import com.yeogidot.yeogidot.dto.TravelUpdateRequest;
@@ -157,7 +158,7 @@ public class TravelController {
                             )
                     )
             )
-            @RequestBody TravelDto.CreateRequest request
+            @Valid @RequestBody TravelDto.CreateRequest request
     ) {
         User user = getCurrentUser();
         Long travelId = travelService.createTravel(request, user);
@@ -606,7 +607,7 @@ public class TravelController {
                             )
                     )
             )
-            @RequestBody TravelDto.AddDayRequest request
+            @Valid @RequestBody TravelDto.AddDayRequest request
     ) {
         User user = getCurrentUser();
         Long dayId = travelService.addTravelDay(travelId, request, user);
@@ -761,7 +762,7 @@ public class TravelController {
                             )
                     )
             )
-            @RequestBody TravelDto.LogRequest request
+            @Valid @RequestBody TravelDto.LogRequest request
     ) {
         User user = getCurrentUser();
         travelService.createTravelLog(dayId, request, user);
@@ -829,7 +830,7 @@ public class TravelController {
                             )
                     )
             )
-            @RequestBody TravelDto.LogRequest request
+            @Valid @RequestBody TravelDto.LogRequest request
     ) {
         User user = getCurrentUser();
         travelService.updateTravelLog(logId, request, user);
@@ -1175,7 +1176,7 @@ public class TravelController {
                             }
                     )
             )
-            @RequestBody TravelUpdateRequest request
+            @Valid @RequestBody TravelUpdateRequest request
     ) {
         User user = getCurrentUser();
         travelService.updateTravel(travelId, request, user);
