@@ -1,6 +1,7 @@
 package com.yeogidot.yeogidot.controller;
 
 import com.yeogidot.yeogidot.entity.User;
+import com.yeogidot.yeogidot.support.TestImages;
 import com.yeogidot.yeogidot.repository.UserRepository;
 import com.yeogidot.yeogidot.security.JwtTokenProvider;
 import com.zaxxer.hikari.HikariDataSource;
@@ -173,7 +174,7 @@ class UploadConnectionHoldExperimentTest {
         String boundary = "----experiment" + UUID.randomUUID();
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         StringBuilder metadata = new StringBuilder("[");
-        byte[] photo = new byte[PHOTO_BYTES];
+        byte[] photo = TestImages.webp(PHOTO_BYTES);
         new Random(42).nextBytes(photo);
         for (int i = 0; i < PHOTOS_PER_REQUEST; i++) {
             String name = "p" + i + ".webp";

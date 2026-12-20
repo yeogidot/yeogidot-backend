@@ -1,6 +1,7 @@
 package com.yeogidot.yeogidot.controller;
 
 import com.yeogidot.yeogidot.entity.User;
+import com.yeogidot.yeogidot.support.TestImages;
 import com.yeogidot.yeogidot.repository.UserRepository;
 import com.yeogidot.yeogidot.security.JwtTokenProvider;
 import org.junit.jupiter.api.Test;
@@ -71,7 +72,7 @@ class UploadFileCountLimitIntegrationTest {
         String boundary = "----limit" + UUID.randomUUID();
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         StringBuilder metadata = new StringBuilder("[");
-        byte[] photo = new byte[1024];
+        byte[] photo = TestImages.webp(1024);
         for (int i = 0; i < photos; i++) {
             String name = "p" + i + ".webp";
             metadata.append(i == 0 ? "" : ",").append("{\"originalName\":\"").append(name)

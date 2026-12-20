@@ -32,6 +32,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.ImageTypeSpecifier;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,6 +43,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -112,6 +116,15 @@ public class PhotoService {
             ".jpg", ".jpeg", ".png", ".webp"
     );
 
+    // JPEG, PNG는 업로드할 때 원본 크기 그대로 두 번(내용 검사, 압축) 풀린다. 파일 용량이 작아도 가로세로를 크게 만든
+    // 이미지는 풀 때 GB 단위 메모리를 요구할 수 있어, 풀기 전에 파일 머리 부분의 해상도로 거른다.
+    // 5,000만 화소는 휴대폰 5,000만 화소 사진(8160×6120)까지 받는 값이다. 앱은 사진을 WebP로 바꿔 올려 이 검사를 거치지 않는다.
+    static final long MAX_UPLOAD_PIXELS = 50_000_000L;
+    // 16비트 PNG처럼 화소당 바이트가 큰 이미지는 같은 화소 수라도 메모리를 더 쓰므로, 풀었을 때 크기도 제한한다.
+    // 압축 단계의 회전이나 RGB 변환으로 같은 크기의 복사본이 한 번 더 생길 수 있어, CPU 작업 3개가 동시에 돌 때
+    // 이미지 메모리를 계산상 약 1.2GB(200MB × 2 × 3) 안으로 묶는다(운영 힙 2GB).
+    static final long MAX_UPLOAD_DECODED_BYTES = 200L * 1024 * 1024;
+
     /**
      * 여러 사진 업로드 (여행에 연결하지 않고 독립적으로 저장)
      *
@@ -181,13 +194,26 @@ public class PhotoService {
                     );
                 }
 
-                // 3. 실제 이미지 파일 내용 검사 (확장자·MIME 타입 모두 속여도 차단)
-                // WebP는 Java 기본 ImageIO 미지원 → null 반환으로 false positive 발생
-                // webp-imageio 등 외부 라이브러리는 Java 21 / Spring Boot 3.x 환경에서
-                // JNI 로딩 실패 및 리눅스 배포 환경 네이티브 바이너리 불일치 위험이 있어 미적용
-                // WebP는 MIME 타입 + 확장자 2단계 검증으로 충분하다고 판단하여 내용 검사 건너뜀
-                if (!ext.equals(".webp")) {
-                    validateImageContents(file, owner);
+                // 3. 확장자, MIME 타입, 파일 앞부분의 실제 형식이 모두 같은 형식을 가리켜야 한다.
+                // 서버 압축 여부는 MIME 타입으로 정하므로(GcsService), 이렇게 해야 서버가 원본 크기로 풀어서 압축하는
+                // 파일은 모두 아래의 해상도 검사를 거친다. 예전에는 이름만 .webp로 바꾸면 내용 검사를 건너뛰고도
+                // MIME 타입(image/jpeg, image/png)으로 서버 압축을 받을 수 있었다.
+                UploadImageFormat expected = UploadImageFormat.ofExtension(ext);
+                UploadImageFormat declared = UploadImageFormat.ofContentType(contentType);
+                if (declared != null && declared != expected) {
+                    throw new IllegalArgumentException(
+                            "파일 확장자와 형식 정보가 서로 다릅니다: " + originalFilename + " (" + contentType + ")"
+                    );
+                }
+
+                // 4. 실제 이미지 내용 검사
+                // JPEG, PNG는 내용 검사 작업에서 형식을 확인하고 해상도를 본 뒤 실제로 풀어 본다.
+                // WebP는 서버에서 다시 압축하지 않고 그대로 R2에 보내므로(#71) 업로드 때 풀지 않고, 앞부분 형식 표시만 확인한다.
+                // 지도 썸네일 작업자가 WebP를 풀 때는 축소해서 읽고 화소 수를 따로 제한한다.
+                if (expected == UploadImageFormat.WEBP) {
+                    requireFormat(file, detectFormat(file), expected);
+                } else {
+                    validateImageContents(file, owner, expected);
                 }
             }
         }
@@ -340,13 +366,18 @@ public class PhotoService {
         return savedPhotos;
     }
 
-    private void validateImageContents(MultipartFile file, Object owner) {
+    private void validateImageContents(MultipartFile file, Object owner, UploadImageFormat expected) {
+        // 이미 끝난 작업은 결과를 받을 때(get) 인터럽트를 확인하지 않는다. 검사가 먼저 끝나도 인터럽트를 놓치지 않게
+        // 작업을 넣기 전에 확인한다.
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("이미지 검증 대기 중 인터럽트");
+        }
         UploadTiming.Context context = UploadTiming.current();
         long submitted = System.nanoTime();
         CompletableFuture<Void> validation = uploadQueues.submitCpuTask(owner, () -> {
             try (var ignored = UploadTiming.bind(context)) {
                 UploadTiming.elapsed("validation_wait", submitted, "STARTED");
-                readImageContents(file);
+                readImageContents(file, expected);
                 return null;
             }
         });
@@ -361,16 +392,72 @@ public class PhotoService {
         }
     }
 
-    private void readImageContents(MultipartFile file) {
-        try (var timing = UploadTiming.start("image_validation"); InputStream input = file.getInputStream()) {
-            BufferedImage image = ImageIO.read(input);
-            if (image == null) throw new IllegalArgumentException(
-                    "유효하지 않은 이미지 파일입니다: " + file.getOriginalFilename() + ". 실제 이미지 데이터가 아닙니다.");
-            image.flush();
+    private void readImageContents(MultipartFile file, UploadImageFormat expected) {
+        try (var timing = UploadTiming.start("image_validation");
+             InputStream input = file.getInputStream();
+             ImageInputStream stream = ImageIO.createImageInputStream(input)) {
+            if (stream == null) throw invalidImage(file);
+            requireFormat(file, UploadImageFormat.detect(readHeader(stream)), expected);
+            stream.seek(0);
+            var readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) throw invalidImage(file);
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(stream, true, true);
+                checkDecodedSize(file, reader); // 머리 부분만 읽는다. 여기서 거르면 이미지를 풀지 않는다.
+                BufferedImage image = reader.read(0);
+                image.flush();
+            } finally {
+                reader.dispose();
+            }
             timing.success();
         } catch (IOException exception) {
             throw new IllegalArgumentException("이미지 파일을 읽는 중 오류가 발생했습니다: " + file.getOriginalFilename(), exception);
         }
+    }
+
+    private static void checkDecodedSize(MultipartFile file, ImageReader reader) throws IOException {
+        long pixels = (long) reader.getWidth(0) * reader.getHeight(0);
+        ImageTypeSpecifier rawType = reader.getRawImageType(0);
+        int bitsPerPixel = rawType == null ? 32 : Arrays.stream(rawType.getSampleModel().getSampleSize()).sum();
+        // 압축 단계에서 화소당 4바이트 RGB 이미지로 바꿀 수 있어 최소 4바이트로 계산한다.
+        long bytesPerPixel = Math.max(4, (bitsPerPixel + 7) / 8);
+        if (pixels > MAX_UPLOAD_PIXELS || pixels * bytesPerPixel > MAX_UPLOAD_DECODED_BYTES) {
+            throw new IllegalArgumentException("이미지 해상도가 너무 큽니다: " + file.getOriginalFilename()
+                    + ". 한 장에 최대 5,000만 화소까지 올릴 수 있고, 16비트 이미지는 그 절반 정도까지입니다.");
+        }
+    }
+
+    private static void requireFormat(MultipartFile file, UploadImageFormat actual, UploadImageFormat expected) {
+        if (actual == null) throw invalidImage(file);
+        if (actual != expected) {
+            throw new IllegalArgumentException(
+                    "파일 확장자와 실제 이미지 형식이 다릅니다: " + file.getOriginalFilename() + " (실제 " + actual + ")");
+        }
+    }
+
+    private static byte[] readHeader(ImageInputStream stream) throws IOException {
+        byte[] header = new byte[UploadImageFormat.HEADER_BYTES];
+        int length = 0;
+        while (length < header.length) {
+            int read = stream.read(header, length, header.length - length);
+            if (read < 0) break;
+            length += read;
+        }
+        return Arrays.copyOf(header, length);
+    }
+
+    private static UploadImageFormat detectFormat(MultipartFile file) {
+        try (InputStream input = file.getInputStream()) {
+            return UploadImageFormat.detect(input.readNBytes(UploadImageFormat.HEADER_BYTES));
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("이미지 파일을 읽는 중 오류가 발생했습니다: " + file.getOriginalFilename(), exception);
+        }
+    }
+
+    private static IllegalArgumentException invalidImage(MultipartFile file) {
+        return new IllegalArgumentException(
+                "유효하지 않은 이미지 파일입니다: " + file.getOriginalFilename() + ". 실제 이미지 데이터가 아닙니다.");
     }
 
     private void registerUploadRollbackCompensation(
