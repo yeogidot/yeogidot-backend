@@ -781,6 +781,9 @@ public class PhotoService {
             }
         }
 
+        // 대표사진을 지웠으면 남은 사진 중 하나로 다시 정한다.
+        RepresentativePhotos.fillIfMissing(travel, photoRepository);
+
         // 사진 삭제와 작업 저장이 함께 커밋/롤백된다. 실제 R2 삭제는 작업자가 수행한다.
         r2DeletionTasks.enqueue(fileUrlToDelete);
 
@@ -834,8 +837,11 @@ public class PhotoService {
                 "해당 여행에 사진을 추가할 권한이 없습니다."
         );
 
+        Travel sourceTravel = photo.getTravelDay() != null ? photo.getTravelDay().getTravel() : null;
+
         // 사진 이동
         photo.setTravelDay(targetDay);
+        RepresentativePhotos.afterMove(photoId, sourceTravel, targetDay.getTravel(), photoRepository);
     }
 
     /**
@@ -875,6 +881,8 @@ public class PhotoService {
             );
 
             photo.setTravelDay(targetDay);
+            RepresentativePhotos.afterMove(photoId, originalDay != null ? originalDay.getTravel() : null,
+                    targetDay.getTravel(), photoRepository);
         }
 
         // 위치 정보 수정
