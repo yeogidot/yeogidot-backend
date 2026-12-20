@@ -2,6 +2,8 @@ package com.yeogidot.yeogidot.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -31,6 +33,8 @@ public class TravelDto {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class CreateRequest {
+        @NotBlank(message = "여행 제목을 입력해주세요.")
+        @Size(max = 255, message = "여행 제목은 255자까지 입력할 수 있습니다.")
         private String title;
         private String trvRegion;
         private LocalDate startDate;
@@ -44,6 +48,7 @@ public class TravelDto {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class LogRequest {
+        @NotBlank(message = "일기 내용을 입력해주세요.")
         private String content;
     }
 
@@ -76,6 +81,7 @@ public class TravelDto {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class AddDayRequest {
+        @NotNull(message = "추가할 날짜를 입력해주세요.")
         private LocalDate date;
     }
 

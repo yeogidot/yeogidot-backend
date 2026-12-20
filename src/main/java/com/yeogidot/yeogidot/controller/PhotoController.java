@@ -719,12 +719,23 @@ public class PhotoController {
             @RequestBody Map<String, String> request
     ) {
         User user = getCurrentUser();
-        LocalDateTime newTakenAt = LocalDateTime.parse(request.get("takenAt"));
+        LocalDateTime newTakenAt = parseTakenAt(request.get("takenAt"));
         photoService.updateTakenAt(photoId, newTakenAt, user);
         return ResponseEntity.ok(Map.of(
                 "status", 200,
                 "message", "촬영 시간이 수정되었습니다."
         ));
+    }
+
+    private static LocalDateTime parseTakenAt(String value) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("촬영 시간(takenAt)을 입력해주세요. 예: 2025-01-15T14:30:00");
+        }
+        try {
+            return LocalDateTime.parse(value);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException("촬영 시간 형식이 올바르지 않습니다. 예: 2025-01-15T14:30:00");
+        }
     }
 
     /**
@@ -855,7 +866,7 @@ public class PhotoController {
     @PatchMapping("/photos/{photoId}")
     public ResponseEntity<?> updatePhoto(
             @PathVariable Long photoId,
-            @RequestBody PhotoUpdateRequest request
+            @Valid @RequestBody PhotoUpdateRequest request
     ) {
         User user = getCurrentUser();
         photoService.updatePhoto(photoId, request, user);

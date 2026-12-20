@@ -524,7 +524,7 @@ public class TravelService {
         String shareUrl = frontendBaseUrl + "/share/" + shareToken;
 
         Travel travel = travelRepository.findByShareUrl(shareUrl)
-                .orElseThrow(() -> new IllegalStateException("유효하지 않은 공유 URL입니다."));
+                .orElseThrow(() -> new ResourceNotFoundException("유효하지 않은 공유 URL입니다."));
 
         // TravelDays + Photos 조회
         travelRepository.findDaysWithPhotos(travel.getId());

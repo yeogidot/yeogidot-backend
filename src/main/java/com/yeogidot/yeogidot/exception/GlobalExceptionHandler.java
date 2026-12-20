@@ -5,10 +5,12 @@ import org.slf4j.LoggerFactory;
 import com.yeogidot.yeogidot.config.UploadLimitConfig;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -300,20 +302,13 @@ public class GlobalExceptionHandler {
      */
 
     /**
-     * 리소스를 찾을 수 없음 (404 Not Found)
-     * - 사진 ID가 존재하지 않음
-     * - 여행 ID가 존재하지 않음
+     * 서버 내부 상태 오류 (500 Internal Server Error)
+     * - 외부 API 대기 시간 초과, 설정 누락, 작업 중 인터럽트 등
+     * - 예전에는 404로 응답해 서버 오류가 "찾을 수 없음"으로 보였다. 없는 리소스는 ResourceNotFoundException(404)을 쓴다.
      */
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<Map<String, Object>> handleIllegalStateException(IllegalStateException e) {
-        log.error("상태 오류: {}", e.getMessage());
-
-        Map<String, Object> response = new HashMap<>();
-        response.put("status", 404);
-        response.put("error", "NOT_FOUND");
-        response.put("message", e.getMessage());
-
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
+        return handleRuntimeException(e);
     }
 
     @ExceptionHandler(ResourceNotFoundException.class)
@@ -411,6 +406,9 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<Map<String, Object>> handleRuntimeException(RuntimeException e) {
+        if (e instanceof ErrorResponse errorResponse) {
+            return handleErrorResponse(e, errorResponse);
+        }
         log.error("런타임 예외: {}", e.getMessage(), e);
 
         Map<String, Object> response = new HashMap<>();
@@ -428,6 +426,9 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleException(Exception e) {
+        if (e instanceof ErrorResponse errorResponse) {
+            return handleErrorResponse(e, errorResponse);
+        }
         log.error("예상치 못한 예외: {}", e.getMessage(), e);
 
         Map<String, Object> response = new HashMap<>();
@@ -437,5 +438,37 @@ public class GlobalExceptionHandler {
         // detail 제거 - 내부 예외 메시지(DB 스키마, 클래스 정보 등) 노출 방지
 
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+    }
+
+    /**
+     * 스프링이 상태 코드를 정해 둔 예외 (없는 주소 404, 지원하지 않는 메서드 405, 요청 형식 415 등)
+     * - 위의 마지막 처리기들이 이 예외까지 500으로 바꾸지 않도록, 스프링이 정한 상태 코드와 헤더(405의 Allow 등)를 그대로 쓴다.
+     * - 요청 오류는 장애가 아니므로 스택트레이스 없이 WARN으로 남긴다.
+     */
+    private ResponseEntity<Map<String, Object>> handleErrorResponse(Exception e, ErrorResponse errorResponse) {
+        HttpStatusCode status = errorResponse.getStatusCode();
+        if (status.is5xxServerError()) {
+            log.error("서버 오류: {}", e.getMessage(), e);
+        } else {
+            log.warn("요청 오류 {}: {}", status.value(), e.getMessage());
+        }
+
+        HttpStatus known = HttpStatus.resolve(status.value());
+        Map<String, Object> response = new HashMap<>();
+        response.put("status", status.value());
+        response.put("error", known != null ? known.name() : "ERROR");
+        response.put("message", messageFor(status));
+
+        return ResponseEntity.status(status).headers(errorResponse.getHeaders()).body(response);
+    }
+
+    private static String messageFor(HttpStatusCode status) {
+        return switch (status.value()) {
+            case 404 -> "요청한 주소를 찾을 수 없습니다.";
+            case 405 -> "지원하지 않는 요청 방식입니다.";
+            case 406 -> "요청한 응답 형식을 지원하지 않습니다.";
+            case 415 -> "지원하지 않는 요청 형식입니다.";
+            default -> status.is5xxServerError() ? "서버 처리 중 오류가 발생했습니다." : "요청을 처리할 수 없습니다.";
+        };
     }
 }
