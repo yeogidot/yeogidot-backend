@@ -238,7 +238,7 @@ public class TravelService {
                 .title(travel.getTitle())
                 .trvRegion(travel.getTrvRegion())
                 .representativePhotoId(travel.getRepresentativePhotoId())
-                .shareUrl(travel.getShareUrl())
+                .shareUrl(shareUrlOf(travel))
                 .startDate(travel.getStartDate())
                 .endDate(travel.getEndDate())
                 .days(sortedDays)
@@ -496,7 +496,7 @@ public class TravelService {
         travelLogRepository.delete(log);
     }
 
-    // === 여행 공유 URL 조회 및 생성 (수정: String 반환) ===
+    // === 여행 공유 URL 조회 및 생성 ===
     @Transactional
     public String getOrCreateShareUrl(Long travelId, User user) {
         userRepository.lockForTravelMutation(user.getId());
@@ -511,25 +511,28 @@ public class TravelService {
                 "해당 여행을 공유할 권한이 없습니다."
         );
 
-        // DB에 share_url이 없거나 구 도메인(travel.vercel.app)이면 새로 생성
-        if (travel.getShareUrl() == null || travel.getShareUrl().isEmpty()
-                || !travel.getShareUrl().startsWith(frontendBaseUrl)) {
-            String uuid = UUID.randomUUID().toString();
-            String fullUrl = frontendBaseUrl + "/share/" + uuid;
-
-            // Travel 엔티티에 shareUrl 업데이트
-            travel.updateShareUrl(fullUrl);
+        // DB에는 토큰만 저장하고, 프론트 주소는 응답할 때 붙인다.
+        // 예전 형식(전체 URL)이면 토큰만 남긴다. 토큰은 그대로라 이미 보낸 링크도 계속 열린다.
+        String token = travel.getShareToken();
+        if (token == null || token.isBlank()) {
+            travel.updateShareToken(UUID.randomUUID().toString());
+        } else if (travel.hasLegacyShareUrl()) {
+            travel.updateShareToken(token);
         }
 
-        return travel.getShareUrl();
+        return shareUrlOf(travel);
+    }
+
+    private String shareUrlOf(Travel travel) {
+        String token = travel.getShareToken();
+        return token == null || token.isBlank() ? null : frontendBaseUrl + Travel.SHARE_PATH + token;
     }
 
     // === 공유 토큰으로 여행 조회  ===
     public TravelDto.DetailResponse getTravelByShareToken(String shareToken) {
-        // shareToken을 포함하는 전체 URL 조회
-        String shareUrl = frontendBaseUrl + "/share/" + shareToken;
-
-        Travel travel = travelRepository.findByShareUrl(shareUrl)
+        // 프론트 주소가 바뀌어도 링크가 열리도록 주소는 비교하지 않고 토큰으로만 찾는다.
+        Travel travel = travelRepository.findFirstByShareTokenOrShareTokenEndingWith(
+                        shareToken, Travel.SHARE_PATH + shareToken)
                 .orElseThrow(() -> new ResourceNotFoundException("유효하지 않은 공유 URL입니다."));
 
         // TravelDays + Photos 조회
@@ -552,7 +555,7 @@ public class TravelService {
                 .title(travel.getTitle())
                 .trvRegion(travel.getTrvRegion())
                 .representativePhotoId(travel.getRepresentativePhotoId())
-                .shareUrl(travel.getShareUrl())
+                .shareUrl(shareUrlOf(travel))
                 .startDate(travel.getStartDate())
                 .endDate(travel.getEndDate())
                 .days(sortedDays)

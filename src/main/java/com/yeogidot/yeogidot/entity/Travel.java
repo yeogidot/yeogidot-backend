@@ -41,8 +41,12 @@ public class Travel extends BaseTimeEntity {
     @Column(name = "representative_photo_id")
     private Long representativePhotoId;
 
+    public static final String SHARE_PATH = "/share/";
+
+    // 공유 링크 토큰. 예전에는 프론트 주소까지 붙인 전체 URL을 저장해서 컬럼 이름이 share_url이고,
+    // 그때 만든 행에는 지금도 전체 URL이 남아 있다. 토큰은 getShareToken()으로 꺼낸다.
     @Column(name = "share_url")
-    private String shareUrl;
+    private String shareToken;
 
     @OneToMany(mappedBy = "travel", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("date ASC")
@@ -70,9 +74,21 @@ public class Travel extends BaseTimeEntity {
         this.endDate = endDate;
     }
 
-    // 공유 URL 업데이트 메서드
-    public void updateShareUrl(String shareUrl) {
-        this.shareUrl = shareUrl;
+    // 예전 형식(전체 URL)으로 저장된 행이어도 /share/ 뒤의 토큰만 돌려준다.
+    public String getShareToken() {
+        if (shareToken == null) {
+            return null;
+        }
+        int at = shareToken.lastIndexOf(SHARE_PATH);
+        return at < 0 ? shareToken : shareToken.substring(at + SHARE_PATH.length());
+    }
+
+    public boolean hasLegacyShareUrl() {
+        return shareToken != null && shareToken.contains(SHARE_PATH);
+    }
+
+    public void updateShareToken(String shareToken) {
+        this.shareToken = shareToken;
     }
     
     // 여행 지역 업데이트 메서드

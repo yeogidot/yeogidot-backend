@@ -336,7 +336,7 @@ class PhotoCommentIntegrationTest {
 
     private void clearShareLink(Fixture f) {
         new TransactionTemplate(transactionManager).executeWithoutResult(status ->
-                entityManager.find(Travel.class, f.travelId()).updateShareUrl(null));
+                entityManager.find(Travel.class, f.travelId()).updateShareToken(null));
     }
 
     private void assertCommentNotCreated(Long photoId, User user, String token) {
@@ -373,7 +373,7 @@ class PhotoCommentIntegrationTest {
             User other = persistUser("other-" + suffix, null);
             LocalDate date = LocalDate.of(2026, 10, 7);
             Travel travel = Travel.builder().user(owner).title("comments-" + suffix)
-                    .startDate(date).endDate(date).shareUrl("https://example.test/share/" + suffix).build();
+                    .startDate(date).endDate(date).shareToken(suffix).build();
             entityManager.persist(travel);
             TravelDay day = TravelDay.builder().travel(travel).dayNumber(1).date(date).build();
             entityManager.persist(day);

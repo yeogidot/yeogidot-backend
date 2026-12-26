@@ -20,7 +20,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -73,9 +72,6 @@ public class PhotoService {
     private final UserRepository userRepository;
     // 업로드는 R2 전송이 끝난 뒤 DB 저장만 이 트랜잭션으로 짧게 처리한다.
     private final TransactionOperations transactions;
-
-    @Value("${app.frontend.base-url}")
-    private String frontendBaseUrl;
 
     // 내용 검사·압축(CPU)과 압축 없는 R2 업로드(대기)를 따로 제한한다. 사용자끼리는 한 장씩 번갈아 처리한다.
     private UploadTaskQueues uploadQueues = UploadTaskQueues.defaults();
@@ -609,7 +605,8 @@ public class PhotoService {
 
         TravelDay day = photo.getTravelDay();
         Travel travel = day != null ? day.getTravel() : null;
-        return travel != null && (frontendBaseUrl + "/share/" + shareToken).equals(travel.getShareUrl());
+        // 프론트 주소와 상관없이 토큰만 비교한다(예전 형식으로 저장된 행도 토큰을 꺼내 비교).
+        return travel != null && shareToken.equals(travel.getShareToken());
     }
 
     // 댓글 ID와 사진 ID를 함께 확인해 다른 사진의 댓글을 변경하지 못하게 한다.
